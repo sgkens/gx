@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 
 # ▄▀▀▀█ ▀▄ ▄▀
 # █   █  ▄▀▄  ▄▄  personal git QOL
@@ -197,6 +197,24 @@ function _GxDefaultConfig {
             description = @{ Color = 244; Bold = $false; Italic = $true }
             hash = @{ Color = 182; Bold = $false; Italic = $false }
             border = @{ Color = 60; Bold = $false; Italic = $false }
+        }
+    }
+    Tui = @{
+        Enabled      = $true
+        BorderStyle  = 'Rounded' # Rounded | Thin | Double
+        Padding      = 1
+        Width        = 0         # 0 = terminal width
+        MaxWidth     = 120       # 0 = no cap
+        TitleAlign   = 'Left'    # Left | Center | Right
+        BorderRole   = 'dim'     # palette slot, or none
+        TitleRole    = 'mode'
+        ContentRole  = 'none'
+        Gradient = @{
+            Enabled   = $true
+            Mode      = 'Horizontal' # Horizontal | Vertical | PerToken
+            Start     = @(0, 150, 255)
+            End       = @(255, 0, 150)
+            ColorMode = 'Auto'       # Auto | TrueColor | Xterm256
         }
     }
     CommitTypes = @('feat', 'fix', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'chore', 'revert', 'wip', 'deps', 'release')
@@ -865,6 +883,200 @@ function Get-SemVer {
 #endregion
 
 #region Terminal palette, formatting and ANSI layout
+function ConvertTo-AsciiTokens {
+
+    <#
+    .SYNOPSIS
+        Tokenizes ASCII art into contiguous glyph regions and renders it with
+        ANSI truecolor gradients.
+
+    .DESCRIPTION
+        Pipeline:
+          1. ConvertTo-AsciiTokens  - pads lines, builds a char grid, and runs a
+             4-connected BFS flood fill over non-whitespace cells to find
+             "tokens" (contiguous shapes/regions). O(width * height), so it's
+             effectively instant even for large art.
+          2. Write-GradientAscii    - walks the token object and paints each
+             cell using 24-bit ANSI color codes, interpolated across whichever
+             axis you choose (Horizontal / Vertical / PerToken).
+
+
+      • Visual Quality & Dimension: Your concept operates in a 2D Grid space (X,Y), allowing true vertical and
+      horizontal gradients across multi-line shapes. The current  New-AsciiGradient  is 1D (linear) and processes
+      text line-by-line.
+      • Performance: The current  New-AsciiGradient  loops through the 256-color palette (Euclidean distance
+      matching) for every single character (O(N × 240)), causing noticeable rendering latency.  New-AsciiHeaderArt
+      writes 24-bit TrueColor directly to the stream (O(Width × Height)), which compiles instantly.
+      • Topological Shading: The 4/8-connectivity BFS flood fill is highly unique—it identifies disconnected text
+      elements (tokens) so you can color each shape individually ( PerToken  mode).
+
+      However, the current module implementation remains superior for maximum compatibility because it uses 8-bit
+      xterm-256 color sequences ( \e[38;5;COLORm ), which are supported on older legacy shells, whereas TrueColor (
+      \e[38;2;R;G;Bm ) requires modern terminal hosts.
+
+    .EXAMPLE
+        $art = @(
+            "(\ "
+            "\'\ "
+            " \'\     __________  "
+            " / '|   ()_________)"
+            " \ '/    \ ~~~~~~~~ \"
+            "   \       \ ~~~~~~   \"
+            "   ==).      \__________\"
+            "  (__)       ()__________)"
+        )
+        $tokens = ConvertTo-AsciiTokens -Lines $art
+        Write-GradientAscii -TokenObject $tokens -Mode PerToken -StartColor 0,180,255 -EndColor 255,60,180
+    #>
+
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)]
+        [string[]]$Lines,
+
+        # 4-connectivity treats diagonal-only touching chars as separate
+        # tokens; 8-connectivity merges them. Use 8 for "loose" line art
+        # like slashes/backslashes that only touch at corners.
+        [ValidateSet(4, 8)]
+        [int]$Connectivity = 8
+    )
+
+    $width  = ($Lines | Measure-Object -Property Length -Maximum).Maximum
+    if (-not $width) { $width = 0 }
+    # Keep a one-line input as string[]; otherwise [0] below returns its first char.
+    $padded = @($Lines | ForEach-Object { $_.PadRight($width) })
+    $height = $padded.Count
+
+    $grid = New-Object 'char[][]' $height
+    for ($y = 0; $y -lt $height; $y++) { $grid[$y] = $padded[$y].ToCharArray() }
+
+    $visited = New-Object 'bool[,]' $height, $width
+    $tokenId = 0
+    $tokens  = [System.Collections.Generic.List[object]]::new()
+
+    $dirs4 = @(@(0,1), @(0,-1), @(1,0), @(-1,0))
+    $dirs8 = $dirs4 + @(@(1,1), @(1,-1), @(-1,1), @(-1,-1))
+    $dirs  = if ($Connectivity -eq 8) { $dirs8 } else { $dirs4 }
+
+    for ($y = 0; $y -lt $height; $y++) {
+        for ($x = 0; $x -lt $width; $x++) {
+            if ($visited[$y, $x]) { continue }
+            $ch = $grid[$y][$x]
+            if ($ch -eq ' ' -or $ch -eq "`t") { $visited[$y, $x] = $true; continue }
+
+            # BFS flood fill - each cell is visited exactly once total
+            $queue = [System.Collections.Generic.Queue[object]]::new()
+            $queue.Enqueue(@($y, $x))
+            $visited[$y, $x] = $true
+            $cells   = [System.Collections.Generic.List[object]]::new()
+            $charSet = [System.Collections.Generic.HashSet[char]]::new()
+            $minX = $maxX = $x
+            $minY = $maxY = $y
+
+            while ($queue.Count -gt 0) {
+                $cy, $cx = $queue.Dequeue()
+                $cells.Add(@($cy, $cx))
+                [void]$charSet.Add($grid[$cy][$cx])
+                if ($cx -lt $minX) { $minX = $cx }
+                if ($cx -gt $maxX) { $maxX = $cx }
+                if ($cy -lt $minY) { $minY = $cy }
+                if ($cy -gt $maxY) { $maxY = $cy }
+
+                foreach ($d in $dirs) {
+                    $ny = $cy + $d[0]; $nx = $cx + $d[1]
+                    if ($ny -ge 0 -and $ny -lt $height -and $nx -ge 0 -and $nx -lt $width -and -not $visited[$ny, $nx]) {
+                        $g = $grid[$ny][$nx]
+                        if ($g -ne ' ' -and $g -ne "`t") {
+                            $visited[$ny, $nx] = $true
+                            $queue.Enqueue(@($ny, $nx))
+                        }
+                    }
+                }
+            }
+
+            $tokens.Add([pscustomobject]@{
+                Id          = $tokenId++
+                Cells       = $cells
+                BoundingBox = [pscustomobject]@{ X = $minX; Y = $minY; W = ($maxX - $minX + 1); H = ($maxY - $minY + 1) }
+                CharCount   = $cells.Count
+                CharSet     = -join $charSet
+            })
+        }
+    }
+
+    [pscustomobject]@{
+        Width  = $width
+        Height = $height
+        Lines  = $padded
+        Tokens = $tokens
+    }
+}
+
+function Get-GradientColor {
+    param([double]$T, [int[]]$Start, [int[]]$End)
+    $r = [int]($Start[0] + ($End[0] - $Start[0]) * $T)
+    $g = [int]($Start[1] + ($End[1] - $Start[1]) * $T)
+    $b = [int]($Start[2] + ($End[2] - $Start[2]) * $T)
+    "$r;$g;$b"
+}
+
+function Write-GradientAscii {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $TokenObject,
+        [int[]]$StartColor = @(0, 150, 255),
+        [int[]]$EndColor   = @(255, 0, 150),
+        [ValidateSet('Horizontal', 'Vertical', 'PerToken')]
+        [string]$Mode = 'Horizontal'
+    )
+
+    $esc = [char]27
+    $colorMap = New-Object 'string[,]' $TokenObject.Height, $TokenObject.Width
+
+    switch ($Mode) {
+        'Horizontal' {
+            foreach ($token in $TokenObject.Tokens) {
+                foreach ($cell in $token.Cells) {
+                    $y, $x = $cell
+                    $t = if ($TokenObject.Width -gt 1) { $x / ($TokenObject.Width - 1) } else { 0 }
+                    $colorMap[$y, $x] = Get-GradientColor -T $t -Start $StartColor -End $EndColor
+                }
+            }
+        }
+        'Vertical' {
+            foreach ($token in $TokenObject.Tokens) {
+                foreach ($cell in $token.Cells) {
+                    $y, $x = $cell
+                    $t = if ($TokenObject.Height -gt 1) { $y / ($TokenObject.Height - 1) } else { 0 }
+                    $colorMap[$y, $x] = Get-GradientColor -T $t -Start $StartColor -End $EndColor
+                }
+            }
+        }
+        'PerToken' {
+            $maxId = [Math]::Max(1, ($TokenObject.Tokens.Count - 1))
+            foreach ($token in $TokenObject.Tokens) {
+                $tColor = Get-GradientColor -T ($token.Id / $maxId) -Start $StartColor -End $EndColor
+                foreach ($cell in $token.Cells) {
+                    $y, $x = $cell
+                    $colorMap[$y, $x] = $tColor
+                }
+            }
+        }
+    }
+
+    for ($y = 0; $y -lt $TokenObject.Height; $y++) {
+        $sb = [System.Text.StringBuilder]::new()
+        for ($x = 0; $x -lt $TokenObject.Width; $x++) {
+            $c = $TokenObject.Lines[$y][$x]
+            if ($colorMap[$y, $x]) {
+                [void]$sb.Append("$esc[38;2;$($colorMap[$y,$x])m$c$esc[0m")
+            } else {
+                [void]$sb.Append($c)
+            }
+        }
+        Write-Host $sb.ToString()
+    }
+}
 function Get-TerminalPalette {
     <#
      _____                   _
@@ -1657,6 +1869,155 @@ function _GxItalic {
     return ('{0}[3m{1}{0}[23m' -f [char]27, $Text)
 }
 
+function _GxTuiGlyphs {
+    param([string]$Style = 'Rounded')
+    switch ($Style) {
+        'Double' { return @{ TopLeft = '╔'; TopRight = '╗'; BottomLeft = '╚'; BottomRight = '╝'; Horizontal = '═'; Vertical = '║' } }
+        'Thin'   { return @{ TopLeft = '┌'; TopRight = '┐'; BottomLeft = '└'; BottomRight = '┘'; Horizontal = '─'; Vertical = '│' } }
+        default  { return @{ TopLeft = '╭'; TopRight = '╮'; BottomLeft = '╰'; BottomRight = '╯'; Horizontal = '─'; Vertical = '│' } }
+    }
+}
+
+function _GxTuiRole {
+    param([string]$Role, [string]$Text)
+    if (-not $script:GxColorOn -or -not $Role -or $Role -eq 'none') { return $Text }
+    if ($script:GxConfig.Palette.ContainsKey($Role)) { return _GxC ([int]$script:GxConfig.Palette[$Role]) $Text }
+    return $Text
+}
+
+function _GxRgbToXterm {
+    param([int]$R, [int]$G, [int]$B)
+    $ri = [Math]::Round($R / 255.0 * 5); $gi = [Math]::Round($G / 255.0 * 5); $bi = [Math]::Round($B / 255.0 * 5)
+    return [int](16 + (36 * $ri) + (6 * $gi) + $bi)
+}
+
+function _GxGradientLines {
+    param([string[]]$Lines)
+    $raw = @($Lines)
+    $g = $script:GxConfig.Tui.Gradient
+    if (-not $script:GxColorOn -or -not $g.Enabled -or -not $raw.Count) {
+        return $raw
+    }
+
+    $tokens = ConvertTo-AsciiTokens -Lines $raw -Connectivity 8
+    $map = New-Object 'string[,]' $tokens.Height, $tokens.Width
+    $trueColor = $g.ColorMode -eq 'TrueColor' -or ($g.ColorMode -eq 'Auto' -and ($env:COLORTERM -match 'truecolor|24bit' -or $env:TERM -match 'direct'))
+    foreach ($token in $tokens.Tokens) {
+        foreach ($cell in $token.Cells) {
+            $y, $x = $cell
+            switch ($g.Mode) {
+                'Vertical' { $t = if ($tokens.Height -gt 1) { $y / ($tokens.Height - 1) } else { 0 } }
+                'PerToken' { $t = if ($tokens.Tokens.Count -gt 1) { $token.Id / ($tokens.Tokens.Count - 1) } else { 0 } }
+                default    { $t = if ($tokens.Width -gt 1) { $x / ($tokens.Width - 1) } else { 0 } }
+            }
+            $rgb = (Get-GradientColor -T $t -Start $g.Start -End $g.End) -split ';' | ForEach-Object { [int]$_ }
+            $map[$y, $x] = if ($trueColor) { "38;2;$($rgb -join ';')" } else { '38;5;' + (_GxRgbToXterm $rgb[0] $rgb[1] $rgb[2]) }
+        }
+    }
+
+    $esc = [char]27
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($y = 0; $y -lt $tokens.Height; $y++) {
+        $sb = [System.Text.StringBuilder]::new()
+        $active = ''
+        for ($x = 0; $x -lt $tokens.Width; $x++) {
+            $code = $map[$y, $x]
+            if ($code -ne $active) {
+                if ($active) { [void]$sb.Append("$esc[0m") }
+                if ($code) { [void]$sb.Append("$esc[${code}m") }
+                $active = $code
+            }
+            [void]$sb.Append($tokens.Lines[$y][$x])
+        }
+        if ($active) { [void]$sb.Append("$esc[0m") }
+        $out.Add($sb.ToString().TrimEnd())
+    }
+    return $out.ToArray()
+}
+
+function _GxPanelLines {
+    param([string[]]$Content, [string]$Title, [switch]$Gradient)
+    $tui = $script:GxConfig.Tui
+    $glyph = _GxTuiGlyphs $tui.BorderStyle
+    $terminalWidth = _GxTerminalWidth
+    $width = if ($tui.Width -gt 0) { [int]$tui.Width } else { $terminalWidth }
+    $width = [Math]::Min($width, $terminalWidth)
+    if ($tui.MaxWidth -gt 0) { $width = [Math]::Min($width, [int]$tui.MaxWidth) }
+    $width = [Math]::Max(20, $width)
+    $padding = [Math]::Max(0, [Math]::Min([int]$tui.Padding, 8))
+    $innerWidth = $width - 2
+    $contentWidth = [Math]::Max(1, $innerWidth - (2 * $padding))
+
+    $rendered = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in @($Content)) {
+        foreach ($line in @("$item" -split '\r?\n', 0, 'RegexMatch')) {
+            $masked = _GxMask $line
+            $clipped = if ((Get-ClapVisibleLength $masked) -gt $contentWidth) {
+                (Clap-TruncateAnsi $masked ([Math]::Max(0, $contentWidth - 1))) + '…' + $(if ($script:GxColorOn) { "$([char]27)[0m" } else { '' })
+            } else { $masked }
+            $rendered.Add((_GxTuiRole $tui.ContentRole $clipped))
+        }
+    }
+    if (-not $rendered.Count) { $rendered.Add('') }
+
+    $titleText = if ($Title) { ' ' + (_GxClipText (_GxMask $Title) ([Math]::Max(1, $innerWidth - 2)) '…') + ' ' } else { '' }
+    $titleLength = $titleText.Length
+    $titleAt = switch ($tui.TitleAlign) {
+        'Center' { [Math]::Max(0, [Math]::Floor(($innerWidth - $titleLength) / 2)) }
+        'Right'  { [Math]::Max(0, $innerWidth - $titleLength - 1) }
+        default  { [Math]::Min(1, [Math]::Max(0, $innerWidth - $titleLength)) }
+    }
+    $leftRule = $glyph.Horizontal * $titleAt
+    $rightRule = $glyph.Horizontal * [Math]::Max(0, $innerWidth - $titleAt - $titleLength)
+    $topPlain = $glyph.TopLeft + $leftRule + $titleText + $rightRule + $glyph.TopRight
+    $bottomPlain = $glyph.BottomLeft + ($glyph.Horizontal * $innerWidth) + $glyph.BottomRight
+    if ($Gradient -and $script:GxColorOn -and $tui.Gradient.Enabled) {
+        $chrome = @(_GxGradientLines @($topPlain, $bottomPlain))
+        $top = $chrome[0]; $bottom = $chrome[1]
+    } else {
+        $top = (_GxTuiRole $tui.BorderRole ($glyph.TopLeft + $leftRule)) + (_GxTuiRole $tui.TitleRole $titleText) + (_GxTuiRole $tui.BorderRole ($rightRule + $glyph.TopRight))
+        $bottom = _GxTuiRole $tui.BorderRole $bottomPlain
+    }
+
+    $out = [System.Collections.Generic.List[string]]::new()
+    $out.Add($top)
+    for ($i = 0; $i -lt $rendered.Count; $i++) {
+        $line = Pad-AnsiString -Text $rendered[$i] -Width $contentWidth -Align Left -Truncate
+        $out.Add((_GxTuiRole $tui.BorderRole $glyph.Vertical) + (' ' * $padding) + $line + (' ' * $padding) + (_GxTuiRole $tui.BorderRole $glyph.Vertical))
+    }
+    $out.Add($bottom)
+    return $out.ToArray()
+}
+
+function _GxWritePanel {
+    param([string[]]$Content, [string]$Title, [switch]$Gradient)
+    foreach ($line in @(_GxPanelLines -Content $Content -Title $Title -Gradient:$Gradient)) { Write-Host $line }
+}
+
+function _GxUseTuiPanel {
+    return [bool]($script:GxConfig.Tui.Enabled -and -not $script:GxQuiet -and -not $script:GxPassThru -and -not [Console]::IsOutputRedirected)
+}
+
+function _GxBeginPanel {
+    param([string]$Title)
+    $script:GxPanelTitle = $Title
+    $script:GxPanelBuffer = [System.Collections.Generic.List[string]]::new()
+}
+
+function _GxEmit {
+    param([AllowEmptyString()][string]$Text = '')
+    if ($null -ne $script:GxPanelBuffer) { [void]$script:GxPanelBuffer.Add($Text); return }
+    Write-Host $Text
+}
+
+function _GxFlushPanel {
+    if ($null -eq $script:GxPanelBuffer) { return }
+    $content = $script:GxPanelBuffer.ToArray()
+    $title = $script:GxPanelTitle
+    $script:GxPanelBuffer = $null
+    _GxWritePanel -Title $title -Content $content -Gradient
+}
+
 function _GxTerminalWidth {
     param([int]$Fallback = 120)
     if ([Console]::IsOutputRedirected) { return [Math]::Min(240, [Math]::Max(60, $Fallback)) }
@@ -1712,7 +2073,7 @@ function _GxRow {
     }
     $shownValue = if ($PSBoundParameters.ContainsKey('DisplayValue')) { _GxMask $DisplayValue } else { $mv }
     $shownValue = _GxStyleMissingValue $shownValue
-    Write-Host (Clap -Strings (' [' + (_GxC $col $tag) + ']'), (_GxC $p.label $Label), $shownValue -Width 7, 16, 0 -Separator ' ')
+    _GxEmit (Clap -Strings (' [' + (_GxC $col $tag) + ']'), (_GxC $p.label $Label), $shownValue -Width 7, 16, 0 -Separator ' ')
 }
 
 function _GxCommitDisplay {
@@ -1728,23 +2089,27 @@ function _GxLine {
     if ($script:GxQuiet) { return }
     $masked = _GxMask $Text
     $p = $script:GxConfig.Palette
-    if ($Commit) { Write-Host ('        ' + (_GxCommitDisplay $masked)) }
-    else { Write-Host ('        ' + (_GxC $p.dim $masked)) }
+    if ($Commit) { _GxEmit ('        ' + (_GxCommitDisplay $masked)) }
+    else { _GxEmit ('        ' + (_GxC $p.dim $masked)) }
 }
 
 function _GxOut {
     # raw (already coloured) line, masked, respecting -Quiet
     param([string]$Text)
     if ($script:GxQuiet) { return }
-    Write-Host (_GxMask $Text)
+    _GxEmit (_GxMask $Text)
 }
 
 function _GxHeader {
     param([string]$Mode, [string]$Extra = '')
     if ($script:GxQuiet) { return }
     $p = $script:GxConfig.Palette
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'gx') + '  ' + (_GxC $p.mode $Mode.ToLower()) + '  ' +
+    if ($null -ne $script:GxPanelBuffer) {
+        $script:GxPanelTitle = "gx $($Mode.ToLower())" + $(if ($Extra) { '  ▸  ' + (_GxMask $Extra) } else { '' })
+        return
+    }
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'gx') + '  ' + (_GxC $p.mode $Mode.ToLower()) + '  ' +
         (_GxC $p.dim ([string][char]0x25B8)) + ' ' + (_GxMask $Extra))
 }
 #endregion
@@ -1824,8 +2189,8 @@ function _GxTrace {
     $meta = if ($Kind -eq 'dry') { 'not run' } elseif ($gitKind) { ('exit {0}  {1,5} ms' -f $Code, $Ms) } else { '' }
     $dirPart = if ($script:GxDir) { ' ' + (_GxC $p.dim "(in $dir)") } else { '' }
     $line = Clap -Strings ('  [' + (_GxC $p.dim 'trace') + ']'), (_GxC $p.dim ('#' + $rec.Seq.ToString('00'))), (_GxC $col $Kind), (_GxC $col $meta), ($cmd + $dirPart) -Width 9, 3, 5, 16, 0 -Separator ' '
-    Write-Host $line.TrimEnd()
-    foreach ($e in $err) { Write-Host ('                 ' + (_GxC $col '! ') + $e) }
+    _GxEmit $line.TrimEnd()
+    foreach ($e in $err) { _GxEmit ('                 ' + (_GxC $col '! ') + $e) }
 }
 
 function _GxTraceSummary {
@@ -1840,9 +2205,9 @@ function _GxTraceSummary {
     $nzW = @($nz | Where-Object { $_.Kind -ne 'read' }).Count
     $rd = @($git | Where-Object Kind -eq 'read').Count; $wr = @($git | Where-Object Kind -eq 'write').Count
     $lv = @($git | Where-Object Kind -eq 'live').Count; $dr = @($git | Where-Object Kind -eq 'dry').Count
-    Write-Host ('  [' + (_GxC $p.dim 'trace') + '] ' + "$($git.Count) git command(s): $rd read, $wr write, $lv live, $dr dry-run (not executed); " +
+    _GxEmit ('  [' + (_GxC $p.dim 'trace') + '] ' + "$($git.Count) git command(s): $rd read, $wr write, $lv live, $dr dry-run (not executed); " +
                 $(if ($nz.Count) { _GxC $(if ($nzW) { $p.err } else { $p.warn }) "$($nz.Count) exited non-zero" } else { '0 exited non-zero' }) + ", $ms ms in git")
-    if ($nz.Count -and -not $nzW) { Write-Host ('          ' + (_GxC $p.dim '(reads often exit 1 by design: git config --get on an unset key, rev-parse --verify on a missing ref)')) }
+    if ($nz.Count -and -not $nzW) { _GxEmit ('          ' + (_GxC $p.dim '(reads often exit 1 by design: git config --get on an unset key, rev-parse --verify on a missing ref)')) }
 }
 
 function _GxGitOutputLine {
@@ -1855,7 +2220,7 @@ function _GxGitOutputLine {
 
 function _GxGit {
     # Captured git call. -Mutating calls are printed instead of run under -DryRun.
-    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines)
+    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines, [switch]$PreserveAnsi)
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false     # we read exit codes ourselves
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
@@ -1904,7 +2269,15 @@ function _GxGit {
         $code = $LASTEXITCODE
     }
     $sw.Stop()
-    $lines = @($raw | ForEach-Object { _GxGitOutputLine $_ })
+    $lines = @($raw | ForEach-Object {
+        if ($PreserveAnsi) {
+            $t = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+            if ($t.Contains("`r")) { $t = ($t -split "`r" | Where-Object { $_ } | Select-Object -Last 1) }
+            if ($null -eq $t) { '' } else { $t -replace '\x1b\[[0-9;?]*K', '' }
+        } else {
+            _GxGitOutputLine $_
+        }
+    })
     if ($script:GxTrace) { _GxTrace $ArgList $(if ($Mutating) { 'write' } else { 'read' }) $code $sw.ElapsedMilliseconds $lines }
     return [pscustomobject]@{ Ok = ($code -eq 0); Code = $code; Lines = $lines; Text = ($lines -join "`n") }
 }
@@ -1912,12 +2285,20 @@ function _GxGit {
 function _GxGitLive {
     # Not captured: git writes to the terminal itself (colour + pager).
     param([string[]]$ArgList)
+    $resumePanel = $null -ne $script:GxPanelBuffer
+    $panelTitle = $script:GxPanelTitle
+    if ($resumePanel) { _GxFlushPanel }
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
     _GxDebugCommand (@($pre) + $ArgList)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & git @pre @ArgList
-    $code = $LASTEXITCODE
-    $sw.Stop()
+    $code = 1
+    try {
+        & git @pre @ArgList
+        $code = $LASTEXITCODE
+    } finally {
+        $sw.Stop()
+        if ($resumePanel) { _GxBeginPanel $panelTitle }
+    }
     if ($script:GxTrace) { _GxTrace $ArgList 'live' $code $sw.ElapsedMilliseconds }
     if ($code -ne 0) { $script:GxOk = $false }
 }
@@ -3568,7 +3949,11 @@ function _GxSwitch {
         if (-not (_GxCanPrompt)) { _GxRow 'fail' 'branch' 'a branch is required outside an interactive terminal: gx switch <branch>'; return }
         $choices = @(_GxSwitchChoices (_GxFirst $o.Remote 'origin'))
         if (-not $choices.Count) { _GxRow 'fail' 'branch' 'no local or remote branches found'; return }
-        $t = _GxSelectBranch -Choices $choices -Filter $(if ($o.Live) { $t } else { '' })
+        $resumePanel = $null -ne $script:GxPanelBuffer
+        $panelTitle = $script:GxPanelTitle
+        if ($resumePanel) { _GxFlushPanel }
+        try { $t = _GxSelectBranch -Choices $choices -Filter $(if ($o.Live) { $t } else { '' }) }
+        finally { if ($resumePanel) { _GxBeginPanel $panelTitle } }
         if (-not $t) {
             $script:GxData['switch'] = @{ Cancelled = $true }
             _GxRow 'info' 'switch' 'cancelled'
@@ -4199,7 +4584,9 @@ Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
 function _GxLog {
     param([hashtable]$o)
     $curBr = _GxCurrentBranch
-    _GxHeader 'log' $(if ($o.All) { 'all refs' } elseif ($o.Branch) { $o.Branch } elseif ($curBr) { $curBr } else { '(detached)' })
+    $scope = $(if ($o.All) { 'all refs' } elseif ($o.Branch) { $o.Branch } elseif ($curBr) { $curBr } else { '(detached)' })
+    $panel = $null -ne $script:GxPanelBuffer
+    _GxHeader 'log' $scope
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
 
     $p = $script:GxConfig.Palette
@@ -4241,7 +4628,14 @@ function _GxLog {
     if ($paths.Count -eq 1)    { $a += @('--follow', '--', $paths[0]) }     # --follow: single file, graph omitted
     elseif ($paths.Count -gt 1) { $a += '--graph'; $a += '--'; $a += $paths }
     else                        { $a += '--graph' }
-    _GxGitLive $a
+    if ($panel) {
+        $r = _GxGit $a -PreserveAnsi
+        if (-not $r.Ok) { $script:GxOk = $false }
+        $lines = if ($r.Lines.Count) { $r.Lines } elseif ($r.Ok) { @('(no commits matched)') } else { @('git log failed') }
+        foreach ($line in $lines) { _GxEmit $line }
+    } else {
+        _GxGitLive $a
+    }
 }
 #endregion
 
@@ -4289,7 +4683,13 @@ function _GxDiff {
     $paths = @($o.Paths | Where-Object { $_ })
     if ($paths.Count) { $a += '--'; $a += $paths; $desc += "  file: $($paths -join ', ')" }
     _GxRow 'info' 'comparing' $desc
-    _GxGitLive $a
+    if ($null -ne $script:GxPanelBuffer) {
+        $r = _GxGit $a -PreserveAnsi
+        if (-not $r.Ok) { $script:GxOk = $false }
+        foreach ($line in $r.Lines) { _GxEmit $line }
+    } else {
+        _GxGitLive $a
+    }
     if ($wt) {
         # git diff never shows brand-new untracked files: list them so they are not forgotten
         $ua = @('ls-files', '--others', '--exclude-standard')
@@ -4306,14 +4706,16 @@ function _GxDiff {
 
 #region Display metadata
 $script:GxDisplayName = 'Git Executor (GX)'
-$script:GxDisplayVersion = 'v0.0.0 prerelease'
-$script:GxVersion = try {
-    $manifestPath = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'gx.psd1' } else {
+$script:GxManifest = try {
+    $manifestPath = if ($PSScriptRoot) { [System.IO.Path]::Combine($PSScriptRoot, 'gx.psd1') } else {
         $dir = if ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { $null }
-        if ($dir) { Join-Path $dir 'gx.psd1' } else { 'gx.psd1' }
+        if ($dir) { [System.IO.Path]::Combine($dir, 'gx.psd1') } else { 'gx.psd1' }
     }
-    if ($manifestPath -and (Test-Path $manifestPath)) { (Import-PowerShellDataFile -Path $manifestPath).ModuleVersion.ToString() } else { '0.3.0' }
-} catch { '0.3.0' }
+    if ($manifestPath -and [System.IO.File]::Exists($manifestPath)) { Import-PowerShellDataFile -Path $manifestPath } else { $null }
+} catch { $null }
+$script:GxVersion = if ($script:GxManifest -and $script:GxManifest.ModuleVersion) { $script:GxManifest.ModuleVersion.ToString() } else { '0.0.0' }
+$script:GxPrerelease = if ($script:GxManifest -and $script:GxManifest.PrivateData.PSData.Prerelease) { "$($script:GxManifest.PrivateData.PSData.Prerelease)" } else { '' }
+$script:GxDisplayVersion = 'v' + $script:GxVersion + $(if ($script:GxPrerelease) { ' ' + $script:GxPrerelease } else { '' })
 #endregion
 
 #region Configuration loading and example
@@ -4336,13 +4738,73 @@ function _GxLoadConfig {
 
     try {
         $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'providers', 'hosts',
-                 'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType', 'semver'
+                 'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType', 'semver', 'tui'
         $st.Unknown = @($j.Keys | Where-Object { $known -notcontains $_ })
 
         if ($j.ContainsKey('originType')) {
             if ($j.originType -in 'gitlab', 'github', 'gitea', 'custom') { $c.OriginType = [string]$j.originType }
             else { $st.Notes += 'originType must be gitlab, github, gitea or custom; using the default' }
         }
+        if ($j.tui -is [hashtable]) {
+            $t = $j.tui; $ct = $c.Tui
+            $tuiKnown = 'enabled', 'borderStyle', 'padding', 'width', 'maxWidth', 'titleAlign', 'borderRole', 'titleRole', 'contentRole', 'gradient'
+            foreach ($k in $t.Keys) { if ($tuiKnown -notcontains $k) { $st.Notes += "tui.$k is not a known setting" } }
+            if ($null -ne $t.enabled) {
+                if ($t.enabled -is [bool]) { $ct.Enabled = $t.enabled } else { $st.Notes += 'tui.enabled must be true or false' }
+            }
+            foreach ($entry in @(@('borderStyle', 'BorderStyle', @('Rounded', 'Thin', 'Double')), @('titleAlign', 'TitleAlign', @('Left', 'Center', 'Right')))) {
+                $jsonKey, $configKey, $allowed = $entry
+                if ($t.ContainsKey($jsonKey)) {
+                    $match = @($allowed | Where-Object { $_ -ieq "$($t[$jsonKey])" } | Select-Object -First 1)
+                    if ($match.Count) { $ct[$configKey] = $match[0] } else { $st.Notes += "tui.$jsonKey must be one of: $($allowed -join ', ')" }
+                }
+            }
+            foreach ($entry in @(@('padding', 'Padding', 0, 8), @('width', 'Width', 0, 500), @('maxWidth', 'MaxWidth', 0, 500))) {
+                $jsonKey, $configKey, $min, $max = $entry
+                if ($t.ContainsKey($jsonKey)) {
+                    $number = 0
+                    if ([int]::TryParse("$($t[$jsonKey])", [ref]$number) -and $number -ge $min -and $number -le $max) { $ct[$configKey] = $number }
+                    else { $st.Notes += "tui.$jsonKey must be an integer from $min to $max" }
+                }
+            }
+            foreach ($entry in @(@('borderRole', 'BorderRole'), @('titleRole', 'TitleRole'), @('contentRole', 'ContentRole'))) {
+                $jsonKey, $configKey = $entry
+                if ($t.ContainsKey($jsonKey)) {
+                    $role = "$($t[$jsonKey])"
+                    if ($role -eq 'none' -or $c.Palette.ContainsKey($role)) { $ct[$configKey] = $role }
+                    else { $st.Notes += "tui.$jsonKey must be none or a palette slot: $($c.Palette.Keys -join ', ')" }
+                }
+            }
+            if ($t.gradient -is [hashtable]) {
+                $g = $t.gradient; $cg = $ct.Gradient
+                $gradientKnown = 'enabled', 'mode', 'start', 'end', 'colorMode'
+                foreach ($k in $g.Keys) { if ($gradientKnown -notcontains $k) { $st.Notes += "tui.gradient.$k is not a known setting" } }
+                if ($null -ne $g.enabled) {
+                    if ($g.enabled -is [bool]) { $cg.Enabled = $g.enabled } else { $st.Notes += 'tui.gradient.enabled must be true or false' }
+                }
+                foreach ($entry in @(@('mode', 'Mode', @('Horizontal', 'Vertical', 'PerToken')), @('colorMode', 'ColorMode', @('Auto', 'TrueColor', 'Xterm256')))) {
+                    $jsonKey, $configKey, $allowed = $entry
+                    if ($g.ContainsKey($jsonKey)) {
+                        $match = @($allowed | Where-Object { $_ -ieq "$($g[$jsonKey])" } | Select-Object -First 1)
+                        if ($match.Count) { $cg[$configKey] = $match[0] } else { $st.Notes += "tui.gradient.$jsonKey must be one of: $($allowed -join ', ')" }
+                    }
+                }
+                foreach ($name in 'start', 'end') {
+                    if ($g.ContainsKey($name)) {
+                        $rgb = @($g[$name])
+                        $valid = $rgb.Count -eq 3
+                        $values = [System.Collections.Generic.List[int]]::new()
+                        foreach ($part in $rgb) {
+                            $n = 0
+                            if (-not [int]::TryParse("$part", [ref]$n) -or $n -lt 0 -or $n -gt 255) { $valid = $false; break }
+                            $values.Add($n)
+                        }
+                        if ($valid) { $cg[(Get-Culture).TextInfo.ToTitleCase($name)] = $values.ToArray() }
+                        else { $st.Notes += "tui.gradient.$name must contain three integers from 0 to 255" }
+                    }
+                }
+            } elseif ($t.ContainsKey('gradient')) { $st.Notes += 'tui.gradient must be an object' }
+        } elseif ($j.ContainsKey('tui')) { $st.Notes += 'tui must be an object' }
         if ($j.user)      { $c.User = "$($j.user)" }
         if ($j.namespace) { $c.Namespace = "$($j.namespace)" }
         if ($j.branch)    { $c.Branch = "$($j.branch)" }
@@ -4476,6 +4938,25 @@ $script:GxConfigExample = @'
   "roots": ["~/src"],
 
   "traceLog": "~/.gx-trace.log",
+
+  "tui": {
+    "enabled": true,
+    "borderStyle": "Rounded",
+    "padding": 1,
+    "width": 0,
+    "maxWidth": 120,
+    "titleAlign": "Left",
+    "borderRole": "dim",
+    "titleRole": "mode",
+    "contentRole": "none",
+    "gradient": {
+      "enabled": true,
+      "mode": "Horizontal",
+      "start": [0, 150, 255],
+      "end": [255, 0, 150],
+      "colorMode": "Auto"
+    }
+  },
 
   "gitignore": {
     "default": ["secrets", "os", "editor"],
@@ -5095,9 +5576,12 @@ function _GxConfigMode {
     _GxRow 'info' 'token helper' $c.TokenHelperShell
     _GxRow 'info' 'semver suffix' $(if ($null -eq $c.Semver.TagSuffix) { '(automatic)' } elseif ($c.Semver.TagSuffix -eq '') { '(stable tags only)' } else { $c.Semver.TagSuffix })
     _GxRow 'info' 'trace log' $(if (_GxTraceLogPath) { "$(_GxTraceLogPath)  (used by -CommandTrace)" } else { 'none  (set "traceLog" or $env:GX_TRACE_LOG to keep a file of every -CommandTrace run)' })
+    $t = $c.Tui; $g = $t.Gradient
+    _GxRow 'info' 'tui' (New-kvstring "$(if ($t.Enabled) { 'on' } else { 'off' })   {confval:kv:border=$($t.BorderStyle)}   {confval:kv:width=$($t.Width)/$($t.MaxWidth)}   {prop:kv:padding=$($t.Padding)}")
+    _GxRow 'info' 'gradient' (New-kvstring "$(if ($g.Enabled) { 'on' } else { 'off' })   {confval:kv:mode=$($g.Mode)}   {prop:kv:color=$($g.ColorMode)}   {prop:kv:start=$($g.Start -join ',')}   {prop:kv:end=$($g.End -join ',')}")
     _GxRow 'info' 'commit types' ($c.CommitTypes -join ', ')
     _GxRow 'info' 'init ignore' ($c.Gitignore.Default -join ', ')
-    $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu }
+    $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu; Tui = $c.Tui }
 }
 #endregion
 
@@ -5116,19 +5600,40 @@ function _GxBanner {
         $rows += ($script:GxGlyph.g[$r] + '.' + $script:GxGlyph.x[$r] + '.' + $cur)
     }
     $rows += ('.' * 14)
-    $out = @()
+    $plain = [System.Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt 8; $i += 2) {
         $sb = [System.Text.StringBuilder]::new()
         for ($cx = 0; $cx -lt 14; $cx++) {
             $top = $rows[$i][$cx] -eq '#'; $bot = $rows[$i + 1][$cx] -eq '#'
             if (-not $top -and -not $bot) { [void]$sb.Append(' '); continue }
             $ch = if ($top -and $bot) { [char]0x2588 } elseif ($top) { [char]0x2580 } else { [char]0x2584 }
-            $col = if ($cx -ge 12) { $p.ok } else { $p.label }
-            [void]$sb.Append((_GxC $col ([string]$ch)))
+            [void]$sb.Append($ch)
         }
-        $out += $sb.ToString()
+        $plain.Add($sb.ToString())
     }
-    return $out
+
+    # Token boundaries identify the disconnected G, X, and cursor shapes. Assign
+    # palette roles after geometry is complete so ANSI never affects width math.
+    $tokenObject = ConvertTo-AsciiTokens -Lines $plain.ToArray() -Connectivity 8
+    $tokenColors = @($p.label, $p.mode, $p.ok)
+    $colorMap = [int[,]]::new($tokenObject.Height, $tokenObject.Width)
+    $orderedTokens = @($tokenObject.Tokens | Sort-Object { $_.BoundingBox.X }, { $_.BoundingBox.Y })
+    for ($tokenIndex = 0; $tokenIndex -lt $orderedTokens.Count; $tokenIndex++) {
+        $color = $tokenColors[[Math]::Min($tokenIndex, $tokenColors.Count - 1)]
+        foreach ($cell in $orderedTokens[$tokenIndex].Cells) { $colorMap[$cell[0], $cell[1]] = $color }
+    }
+
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($y = 0; $y -lt $tokenObject.Height; $y++) {
+        $sb = [System.Text.StringBuilder]::new()
+        for ($x = 0; $x -lt $tokenObject.Width; $x++) {
+            $char = [string]$tokenObject.Lines[$y][$x]
+            if ($colorMap[$y, $x]) { [void]$sb.Append((_GxC $colorMap[$y, $x] $char)) }
+            else { [void]$sb.Append($char) }
+        }
+        $out.Add($sb.ToString())
+    }
+    return $out.ToArray()
 }
 
 $script:GxCommon = @(
@@ -5226,7 +5731,7 @@ $script:GxDocs = @{
     unstage = @{ Group = 'everyday'; Order = 10
         Summary  = 'remove paths or selected hunks from the index while preserving worktree content'
         Usage    = @('gx unstage [paths...] [-Patch]')
-        Options  = @(@('-Patch', 'interactively select staged hunks to remove from the index'))
+        Options  = @(,@('-Patch', 'interactively select staged hunks to remove from the index'))
         Examples = @('gx unstage', 'gx unstage src/app.ps1', 'gx unstage src/app.ps1 -Patch')
         Notes    = @('With no paths, unstages the entire index. Before the first commit, gx uses an index-only removal that keeps every worktree file.') }
     undo = @{ Group = 'everyday'; Order = 11
@@ -5316,7 +5821,8 @@ $script:GxDocs = @{
         Usage    = @('gx config [-Reload]', 'gx config -Create [-Force]')
         Options  = @(@('-Create', 'write ~/.gx.json (or $env:GX_CONFIG) with an example'), @('-Reload', 'reload the file and show the effective settings'))
         Examples = @('gx config', 'gx config -Create', 'gx config -Reload')
-        Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.') }
+        Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.',
+                     'The tui object configures every interactive GX panel; gradients affect border chrome, not command content.') }
     check = @{ Group = 'diagnose'; Order = 1
         Summary  = 'does the token work, and does the repo exist? (git ls-remote, no API)'
         Usage    = @('gx check [-Remote r]')
@@ -5423,14 +5929,15 @@ function _GxModeOptionHint {
         }
     }
     if (-not $names.Count) { return '' }
-    return (_GxClipText ('params  ' + ($names -join ' ')) $Width)
+    return (_GxClipText ($names -join ' ') ([Math]::Max(1, $Width - 4)))
 }
 
 function _GxHelp {
     $p = $script:GxConfig.Palette
+    if ($null -ne $script:GxPanelBuffer) { $script:GxPanelTitle = "$script:GxDisplayName $script:GxDisplayVersion" }
     $lab = { param($t) _GxC $p.label $t }
     $dim = { param($t) _GxC $p.dim $t }
-    Write-Host ''
+    _GxEmit ''
     $b = @(_GxBanner)
     $side = @(
         ('  ' + (& $lab $script:GxDisplayName) + ' ' + (& $dim $script:GxDisplayVersion)),
@@ -5438,29 +5945,33 @@ function _GxHelp {
         ('  ' + (& $dim 'git-only | no API calls | PowerShell 7.3+')),
         ('  ' + (& $dim ('config: ' + $script:GxConfigPath + $(if ($script:GxConfigState.Loaded) { '' } else { '  (none)' }))))
     )
-    for ($i = 0; $i -lt 4; $i++) { Write-Host ('  ' + $b[$i] + $side[$i]) }
-    Write-Host ''
-    Write-Host (' ' + (& $lab 'usage') + '   gx [mode] [words...] [options]     ' + (& $dim 'gx <mode> -Help  |  gx help <mode>'))
-    Write-Host ('         ' + (& $dim 'quote a message that contains  # ; | & > < $  or a word starting with -   (PowerShell would eat it)'))
+    for ($i = 0; $i -lt 4; $i++) { _GxEmit ('  ' + $b[$i] + $side[$i]) }
+    _GxEmit ''
+    _GxEmit (' ' + (& $lab 'usage') + '   gx [mode] [words...] [options]     ' + (& $dim 'gx <mode> -Help  |  gx help <mode>'))
+    _GxEmit ('         ' + (& $dim 'quote a message that contains  # ; | & > < $  or a word starting with -   (PowerShell would eat it)'))
     $terminalWidth = _GxTerminalWidth
     foreach ($g in $script:GxGroups) {
-        Write-Host ''
-        Write-Host (' ' + (_GxHelpGroupHeader $g[1]))
+        _GxEmit ''
+        _GxEmit (' ' + (_GxHelpGroupHeader $g[1]))
         $modes = @($script:GxDocs.Keys | Where-Object { $script:GxDocs[$_].Group -eq $g[0] } | Sort-Object { $script:GxDocs[$_].Order })
         foreach ($m in $modes) {
             $summary = _GxClipText $script:GxDocs[$m].Summary ([Math]::Max(12, $terminalWidth - 13))
-            Write-Host (Clap -Strings '  ', (_GxC $p.mode $m), $summary -Width 0, 8, 0 -Separator ' ')
+            _GxEmit (Clap -Strings '  ', (_GxC $p.mode $m), $summary -Width 0, 8, 0 -Separator ' ')
             $hint = _GxModeOptionHint $script:GxDocs[$m] ([Math]::Max(12, $terminalWidth - 13))
-            if ($hint) { Write-Host ('             ' + (& $dim $hint)) }
+            if ($hint) {
+                $hintDisplay = (_GxC $p.mode '☾') + ' ' + (_GxC $p.dim (_GxItalic $hint)) + ' ' + (_GxC $p.mode '☽')
+                _GxEmit ('             ' + $hintDisplay)
+            }
         }
     }
-    Write-Host ''
-    Write-Host (' ' + (_GxHelpGroupHeader 'everywhere'))
-    foreach ($o in $script:GxCommon) { Write-Host (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
-    Write-Host ''
-    Write-Host (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR')
-    Write-Host (' ' + (& $lab 'exit') + '  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)')
-    Write-Host ''
+    _GxEmit ''
+    _GxEmit (' ' + (_GxHelpGroupHeader 'everywhere'))
+    foreach ($o in $script:GxCommon) { _GxEmit (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
+    _GxEmit ''
+    _GxEmit (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR')
+    _GxEmit (' ' + (& $lab 'exit') + '  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)')
+    if ($script:GxStandaloneHint) { _GxEmit (' ' + (& $dim ('tip: `. ' + $script:GxStandalonePath + '` defines the gx command for this session; add that line to $PROFILE to keep it.'))) }
+    _GxEmit ''
 }
 
 function _GxModeHelp {
@@ -5472,28 +5983,29 @@ function _GxModeHelp {
         return
     }
     $d = $script:GxDocs[$key]
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'gx') + ' ' + (_GxC $p.mode $key) + '  ' + (_GxC $p.dim ('- ' + $d.Summary)))
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'usage'))
-    foreach ($u in $d.Usage) { Write-Host ('   ' + $u) }
+    if ($null -ne $script:GxPanelBuffer) { $script:GxPanelTitle = "gx help  ▸  $key" }
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'gx') + ' ' + (_GxC $p.mode $key) + '  ' + (_GxC $p.dim ('- ' + $d.Summary)))
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'usage'))
+    foreach ($u in $d.Usage) { _GxEmit ('   ' + $u) }
     if ($d.Options.Count) {
-        Write-Host ''
-        Write-Host (' ' + (_GxC $p.label 'options'))
+        _GxEmit ''
+        _GxEmit (' ' + (_GxC $p.label 'options'))
         $w = [Math]::Min(34, ($d.Options | ForEach-Object { $_[0].Length } | Measure-Object -Maximum).Maximum)
-        foreach ($o in $d.Options) { Write-Host ('   ' + (Pad-AnsiString (_GxC $p.mode $o[0]) $w) + '  ' + $o[1]) }
+        foreach ($o in $d.Options) { _GxEmit ('   ' + (Pad-AnsiString (_GxC $p.mode $o[0]) $w) + '  ' + $o[1]) }
     }
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'examples'))
-    foreach ($e in $d.Examples) { Write-Host ('   ' + (_GxC $p.dim '$') + ' ' + (_GxC $p.ok $e)) }
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'examples'))
+    foreach ($e in $d.Examples) { _GxEmit ('   ' + (_GxC $p.dim '$') + ' ' + (_GxC $p.ok $e)) }
     if ($d.Notes.Count) {
-        Write-Host ''
-        Write-Host (' ' + (_GxC $p.label 'notes'))
-        foreach ($n in $d.Notes) { Write-Host ('   ' + (_GxC $p.dim $n)) }
+        _GxEmit ''
+        _GxEmit (' ' + (_GxC $p.label 'notes'))
+        foreach ($n in $d.Notes) { _GxEmit ('   ' + (_GxC $p.dim $n)) }
     }
-    Write-Host ''
-    Write-Host ('   ' + (_GxC $p.dim 'everywhere: -DryRun -Quiet -PassThru -Json -CommandTrace -Debug -Force   (gx -Help lists them)'))
-    Write-Host ''
+    _GxEmit ''
+    _GxEmit ('   ' + (_GxC $p.dim 'everywhere: -DryRun -Quiet -PassThru -Json -CommandTrace -Debug -Force   (gx -Help lists them)'))
+    _GxEmit ''
 }
 #endregion
 
@@ -5733,6 +6245,7 @@ function gx {
 
     $script:GxDry      = [bool]$DryRun
     $script:GxQuiet    = [bool]($Quiet -or $Json)
+    $script:GxPassThru = [bool]$PassThru
     $script:GxNonInteractive = [bool]($Quiet -or $Json -or $PassThru)
     $script:GxColorOn  = _GxUseColor
     $script:GxOk       = $true
@@ -5741,6 +6254,8 @@ function gx {
     $script:GxLastLink = $null
     $script:GxDir      = $null
     $script:GxSecrets  = @()
+    $script:GxPanelBuffer = $null
+    $script:GxPanelTitle = ''
     $script:GxTrace     = [bool]$CommandTrace
     $script:GxDebug = [bool]$PSBoundParameters['Debug']
     $script:GxDebugCommands = [System.Collections.Generic.List[object]]::new()
@@ -5758,6 +6273,8 @@ function gx {
     $words = @($Target | Where-Object { $_ })
     $first = if ($words.Count) { $words[0] } else { $null }
     $paths = @(); if ($File) { $paths += $File }; $paths += $words
+    $panelMode = if ($Help -or $Mode -eq 'Help') { 'help' } elseif ($Mode) { $Mode.ToLower() } else { 'status' }
+    if (_GxUseTuiPanel) { _GxBeginPanel "gx $panelMode" }
 
     $setupOpts = @{
         Type = $OriginType; TypeBound = $PSBoundParameters.ContainsKey('OriginType')
@@ -5885,6 +6402,8 @@ function gx {
         _GxTraceSummary
         if ($script:GxDebug) { $script:GxData['debug'] = $script:GxDebugCommands.ToArray() }
     } finally {
+        _GxFlushPanel
+        $script:GxPanelBuffer = $null
         $script:GxTrace = $false           # never leave tracing on: tab completion runs git through the same wrapper
         $script:GxDebug = $false
         $script:GxInvocationActive = $false
@@ -5916,9 +6435,9 @@ _GxLoadConfig
 # ---------------------------------------------------------------------
 if ($MyInvocation.InvocationName -ne '.') {
     if ($PSBoundParameters.Count -eq 0) {
+        $script:GxStandaloneHint = $true
+        $script:GxStandalonePath = $MyInvocation.MyCommand.Path
         gx help
-        Write-Host ('  ' + (_GxC $script:GxConfig.Palette.dim ('tip: `. ' + $MyInvocation.MyCommand.Path + '` defines the gx command for this session; add that line to $PROFILE to keep it.')))
-        Write-Host ''
         exit 0
     }
     gx @PSBoundParameters

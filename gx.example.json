@@ -31,6 +31,25 @@
 
   "traceLog": "~/.gx-trace.log",
 
+  "tui": {
+    "enabled": true,
+    "borderStyle": "Rounded",
+    "padding": 1,
+    "width": 0,
+    "maxWidth": 120,
+    "titleAlign": "Left",
+    "borderRole": "dim",
+    "titleRole": "mode",
+    "contentRole": "none",
+    "gradient": {
+      "enabled": true,
+      "mode": "Horizontal",
+      "start": [0, 150, 255],
+      "end": [255, 0, 150],
+      "colorMode": "Auto"
+    }
+  },
+
   "gitignore": {
     "default": ["secrets", "os", "editor"],
     "templates": { "terraform": [".terraform/", "*.tfstate", "*.tfstate.*"] }

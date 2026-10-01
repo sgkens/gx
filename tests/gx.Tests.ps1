@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 <#
     gx test-suite (Pester 5).   Run:   Invoke-Pester ./tests -Output Detailed
@@ -251,6 +251,27 @@ Describe 'gx' {
             Write-GxConfig @{ tokenHelperShell = 'bash' }
             $script:GxConfig.TokenHelperShell | Should -Be 'PowerShell'
             $script:GxConfigState.Notes -join ' ' | Should -Match 'tokenHelperShell'
+        }
+        It 'merges partial TUI settings over safe defaults' {
+            Write-GxConfig @{ tui = @{ borderStyle = 'Double'; padding = 2; titleAlign = 'Center'; gradient = @{ mode = 'PerToken'; start = @(10, 20, 30) } } }
+            $script:GxConfig.Tui.BorderStyle | Should -Be 'Double'
+            $script:GxConfig.Tui.Padding | Should -Be 2
+            $script:GxConfig.Tui.TitleAlign | Should -Be 'Center'
+            $script:GxConfig.Tui.Gradient.Mode | Should -Be 'PerToken'
+            $script:GxConfig.Tui.Gradient.Start | Should -Be @(10, 20, 30)
+            $script:GxConfig.Tui.Gradient.End | Should -Be @(255, 0, 150)
+        }
+        It 'retains TUI defaults and reports invalid or unknown nested settings' {
+            Write-GxConfig @{ tui = @{ borderStyle = 'Glow'; padding = 99; borderRole = 'missing'; extra = 1; gradient = @{ colorMode = 'Ansi16'; start = @(999, 0); extra = 1 } } }
+            $script:GxConfig.Tui.BorderStyle | Should -Be 'Rounded'
+            $script:GxConfig.Tui.Padding | Should -Be 1
+            $script:GxConfig.Tui.BorderRole | Should -Be 'dim'
+            $script:GxConfig.Tui.Gradient.ColorMode | Should -Be 'Auto'
+            $script:GxConfig.Tui.Gradient.Start | Should -Be @(0, 150, 255)
+            $notes = $script:GxConfigState.Notes -join ' '
+            $notes | Should -Match 'tui\.borderStyle'
+            $notes | Should -Match 'tui\.gradient\.start'
+            $notes | Should -Match 'tui\.extra'
         }
         It 'maps self-hosted hosts to a provider type' {
             Write-GxConfig @{ hosts = @{ 'git.corp.example' = 'gitlab'; 'code.example' = 'gitea' } }
@@ -1744,6 +1765,23 @@ Describe 'gx' {
             $o | Should -Match 'alpha thing'
             $o | Should -Match 'Beta thing'
         }
+        It 'renders interactive log output as one titled rounded panel' {
+            Mock _GxUseTuiPanel { $true }
+            $script:GxColorOn = $false
+            $o = ((& { gx log -NoPager -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $o | Should -Match '(?m)^╭─ gx log\s+▸\s+main ─+╮$'
+            $o | Should -Match '(?m)^│ .*Merge side.*│$'
+            $o | Should -Match '(?m)^╰─+╯$'
+        }
+        It 'preserves the original Git log palette inside the panel' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $true }
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $o = ((& { gx log -NoPager -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.hash)m"
+            $commitLine = @($o -split "`n" | Where-Object { $_ -match 'Merge side' })[0]
+            $commitLine | Should -Not -Match "$([char]27)\[38;2;"
+        }
         It '-Grep filters case-insensitively' {
             $o = gx log -Quiet -NoPager -Grep 'beta' | Out-String
             $o | Should -Match 'Beta thing'
@@ -1943,7 +1981,7 @@ Describe 'gx' {
     Describe 'help' {
         It 'shows the prerelease product title' {
             $all = (& { gx help } 6>&1 | Out-String)
-            $all | Should -Match 'Git Executor \(GX\) v0\.0\.0 prerelease'
+            $all | Should -Match "Git Executor \(GX\) v$([regex]::Escape($script:GxVersion)) $([regex]::Escape($script:GxPrerelease))"
         }
         It 'has documentation for every mode the command accepts' {
             $modes = (Get-Command gx).Parameters['Mode'].Attributes.ValidValues | Where-Object { $_ -ne 'Help' }
@@ -1980,6 +2018,8 @@ Describe 'gx' {
                 $o = & $txt { _GxHelp }
                 $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.label)m"
                 $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.mode)m"
+                $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.mode)m☾$([char]27)\[0m"
+                $o | Should -Match "$([char]27)\[3m-Rebase -Merge -Autostash$([char]27)\[23m"
                 $m = & $txt { _GxModeHelp 'commit' }
                 $m | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.ok)m"
             } finally { $script:GxColorOn = $false }
@@ -1991,8 +2031,10 @@ Describe 'gx' {
             $plain = (& { _GxHelp } 6>&1 | Out-String)
             $plain | Should -Match '░░░▌ Everyday ░'
             $plain | Should -Match '░░░▌ Repo Setup ░'
-            $plain | Should -Match '(?m)^\s+params\s+-Rebase -Merge -Autostash'
-            $plain | Should -Match '(?m)^\s+params\s+-Create -Base'
+            $plain | Should -Match '(?m)^\s+☾ -Rebase -Merge -Autostash ☽'
+            $plain | Should -Match '(?m)^\s+☾ -Create -Base ☽'
+            $plain | Should -Match '(?m)^\s+☾ -Patch ☽'
+            $plain | Should -Not -Match '(?m)^\s+params\s+'
         }
         It 'uses stable plain output when redirected' {
             [Console]::IsOutputRedirected | Should -BeTrue
@@ -2010,9 +2052,88 @@ Describe 'gx' {
             $script:GxGlyph.g.Count | Should -Be 7
             $script:GxGlyph.x.Count | Should -Be 7
         }
+        It 'tokenizes disconnected banner shapes for palette-based colouring' {
+            $tokens = ConvertTo-AsciiTokens -Lines @('##  ##', '##  ##') -Connectivity 4
+            $tokens.Width | Should -Be 6
+            $tokens.Height | Should -Be 2
+            $tokens.Tokens.Count | Should -Be 2
+            @($tokens.Tokens | ForEach-Object CharCount) | Should -Be @(4, 4)
+        }
         It 'works with Get-Help' {
             (Get-Help gx).Synopsis | Should -Match 'personal git QOL'
             (Get-Help gx -Examples).examples.example.Count | Should -BeGreaterThan 3
+        }
+    }
+
+    Describe 'TUI panels' {
+        AfterEach { Reset-GxConfig; $script:GxColorOn = $false }
+
+        It 'renders a fixed-width rounded panel with an inset title and clipped content' {
+            $script:GxConfig.Tui.Width = 40
+            $script:GxConfig.Tui.MaxWidth = 40
+            $lines = @(_GxPanelLines -Title 'gx log  ▸  main' -Content @('alpha', ('x' * 80)))
+            $lines[0] | Should -Match '^╭─ gx log  ▸  main ─+╮$'
+            $lines[-1] | Should -Match '^╰─+╯$'
+            $lines.Count | Should -Be 4
+            foreach ($line in $lines) { (Get-ClapVisibleLength $line) | Should -Be 40 }
+            $lines[2] | Should -Match '…\s+│$'
+        }
+        It 'supports every border style and title alignment' {
+            $script:GxConfig.Tui.Width = 30; $script:GxConfig.Tui.MaxWidth = 30
+            $script:GxConfig.Tui.BorderStyle = 'Double'; $script:GxConfig.Tui.TitleAlign = 'Right'
+            $double = @(_GxPanelLines -Title 'title' -Content @('body'))
+            $double[0] | Should -Match '^╔═+ title ═╗$'
+            $double[-1] | Should -Match '^╚═+╝$'
+            $script:GxConfig.Tui.BorderStyle = 'Thin'; $script:GxConfig.Tui.TitleAlign = 'Center'
+            (@(_GxPanelLines -Title 'title' -Content @('body')))[0] | Should -Match '^┌─+ title ─+┐$'
+        }
+        It 'uses tokenizer-driven truecolor and xterm gradient output without changing visible width' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $script:GxConfig.Tui.Gradient.Mode = 'PerToken'
+            $trueColorLine = @(_GxGradientLines @('AA  BB'))[0]
+            $trueColorLine | Should -Match "$([char]27)\[38;2;0;150;255m"
+            $trueColorLine | Should -Match "$([char]27)\[38;2;255;0;150m"
+            (Get-ClapVisibleLength $trueColorLine) | Should -Be 6
+            $script:GxConfig.Tui.Gradient.ColorMode = 'Xterm256'
+            (@(_GxGradientLines @('AA'))[0]) | Should -Match "$([char]27)\[38;5;"
+        }
+        It 'returns plain content when colour or gradients are disabled' {
+            $script:GxColorOn = $false
+            @(_GxGradientLines @('plain'))[0] | Should -Be 'plain'
+            $script:GxColorOn = $true; $script:GxConfig.Tui.Gradient.Enabled = $false
+            @(_GxGradientLines @('plain'))[0] | Should -Be 'plain'
+        }
+        It 'applies gradients to chrome without replacing content colours' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Width = 40; $script:GxConfig.Tui.MaxWidth = 40
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $esc = [char]27
+            $content = "${esc}[38;5;196msemantic${esc}[0m"
+            $lines = @(_GxPanelLines -Title 'gx status' -Content @($content) -Gradient)
+            $lines[0] | Should -Match "$esc\[38;2;"
+            $lines[1] | Should -Match "$esc\[38;5;196msemantic"
+            $lines[1] | Should -Not -Match "$esc\[38;2;"
+        }
+        It 'wraps an ordinary interactive mode in one command-scoped panel' {
+            Mock _GxUseTuiPanel { $true }
+            New-TestRepo 'tui-status' -Commit | Out-Null
+            $script:GxColorOn = $false
+            $o = ((& { gx status } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $o | Should -Match '(?m)^╭─ gx status\s+▸\s+tui-status ─+╮$'
+            $o | Should -Match '(?m)^│ .*repo.*tui-status.*│$'
+            $o | Should -Match '(?m)^╰─+╯$'
+        }
+        It 'flushes and resumes the current panel around native interactive Git output' {
+            $script:GxColorOn = $false
+            _GxBeginPanel 'gx stage'
+            _GxEmit 'before native'
+            $output = @(& { _GxGitLive @('--version') } 6>&1)
+            ($output | ForEach-Object { $_.ToString() }) -join "`n" | Should -Match 'gx stage'
+            $script:GxPanelTitle | Should -Be 'gx stage'
+            ($null -ne $script:GxPanelBuffer) | Should -BeTrue
+            $script:GxPanelBuffer.Count | Should -Be 0
+            $script:GxPanelBuffer = $null
         }
     }
 
@@ -2267,6 +2388,7 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             $data = Test-ModuleManifest $manifest
 
             $data.Version.ToString() | Should -Be $script:GxVersion
+            $data.PrivateData.PSData.Prerelease | Should -Be $script:GxPrerelease
             $data.ExportedFunctions.Keys | Should -Contain 'gx'
         }
         It 'imports gx without exporting private helper functions' {
