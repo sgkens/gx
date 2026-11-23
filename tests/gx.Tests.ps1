@@ -53,6 +53,7 @@ Describe 'gx' {
         function New-TestRepo {
             param([string]$Name, [switch]$Commit)
             $d = Join-Path $script:Sandbox "work/$Name"
+            if (Test-Path -LiteralPath $d) { throw "Test repository already exists: $Name" }
             New-Item -ItemType Directory -Path $d -Force | Out-Null
             Set-Location $d
             git init -q -b main
@@ -261,6 +262,19 @@ Describe 'gx' {
             _GxLoadConfig -WarningAction SilentlyContinue 3>$null
             $script:GxConfigState.Error | Should -Not -BeNullOrEmpty
             $script:GxConfig.Branch | Should -Be 'main'
+        }
+        It 'falls back to defaults for invalid <Setting> values without throwing' -ForEach @(
+            @{ Setting = 'logCount'; Config = @{ user = 'override'; logCount = 'invalid' } }
+            @{ Setting = 'palette'; Config = @{ user = 'override'; palette = @{ ok = 'invalid' } } }
+            @{ Setting = 'maxFileMB'; Config = @{ user = 'override'; guard = @{ maxFileMB = 'invalid' } } }
+        ) {
+            { Write-GxConfig $Config 3>$null } | Should -Not -Throw
+            $script:GxConfigState.Loaded | Should -BeFalse
+            $script:GxConfigState.Error | Should -Not -BeNullOrEmpty
+            $script:GxConfig.User | Should -Be (_GxDefaultConfig).User
+            $script:GxConfig.LogCount | Should -Be 25
+            $script:GxConfig.Palette.ok | Should -Be 114
+            $script:GxConfig.Guard.MaxFileMB | Should -Be 5
         }
         It '"gx config" reports state, and -Create writes an example (refusing to overwrite)' {
             $path = Join-Path $script:Sandbox 'created.json'; $env:GX_CONFIG = $path; _GxLoadConfig
@@ -533,6 +547,19 @@ Describe 'gx' {
                 (Row $r 'identity').Value | Should -Match 'already set'
             } finally { Reset-GxConfig }
         }
+        It 'preserves an existing local identity <Key> while filling the missing field' -ForEach @(
+            @{ Key = 'name'; Value = 'Manual Person' }; @{ Key = 'email'; Value = 'manual@example.com' }
+        ) {
+            try {
+                Write-GxConfig @{ identity = @{ name = 'Config Person'; email = 'cfg@example.com' } }
+                New-TestRepo ('identity-partial-' + $Key) -Commit | Out-Null
+                git config --local "user.$Key" $Value
+                (gx setup -PassThru -Quiet).Ok | Should -BeTrue
+                (git config --local "user.$Key") | Should -Be $Value
+                (git config --local --get user.name) | Should -Not -BeNullOrEmpty
+                (git config --local --get user.email) | Should -Not -BeNullOrEmpty
+            } finally { Reset-GxConfig }
+        }
         It '-Push creates the project through the remote (push-to-create path)' {
             [void](New-Remote 's-pushed')
             New-TestRepo 's-pushed' -Commit | Out-Null
@@ -575,6 +602,19 @@ Describe 'gx' {
             $LASTEXITCODE | Should -Be 1
             HasRow $r 'guard' 'fail' | Should -BeTrue
             git rev-parse --verify -q HEAD 2>$null | Should -BeNullOrEmpty
+        }
+        It 'stops init after a failed commit without configuring or pushing the remote' {
+            New-Linked 'init-stop' | Out-Null
+            $target = Join-Path $script:Sandbox 'remotes/init-stop.git'
+            $remoteHead = git -C $target rev-parse main
+            Add-Commit 'pending.txt' 'pending' 'previous unpushed commit'
+            Set-Content .env 'KEY=value'
+            Mock _GxSetup { throw 'setup must not run after commit failure' }
+            $r = gx init -Name init-stop -NoIgnore -Message 'guard-blocked' -Push -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            HasRow $r 'guard' 'fail' | Should -BeTrue
+            Should -Invoke _GxSetup -Times 0 -Exactly
+            (git -C $target rev-parse main) | Should -Be $remoteHead
         }
         It 'adds requested templates on top of the defaults' {
             $d = Join-Path $script:Sandbox 'work/i-tpl'; New-Item -ItemType Directory $d | Out-Null; Set-Location $d
@@ -782,7 +822,7 @@ Describe 'gx' {
             @{ Case = 'a body without a message'; Opt = @{ Body = 'x'; Amend = $true }; Label = 'body' }
             @{ Case = 'an invalid scope'; Opt = @{ Type = 'feat'; Scope = 'a b' }; Label = 'scope' }
         ) {
-            New-TestRepo ('c-rej-' + $Label) | Out-Null
+            New-TestRepo ('c-rej-' + ($Case -replace ' ', '-')) | Out-Null
             Set-Content a.txt 1; git add -A
             $a = $Opt
             $msg = if ($Label -eq 'body') { '' } else { 'msg' }
@@ -1049,12 +1089,16 @@ Describe 'gx' {
             $r.Ok | Should -BeTrue
             (Row $r 'push').Value | Should -Match 'nothing to push'
         }
-        It 'pushes commits and shows what went' {
-            New-Linked 'pu-go' | Out-Null
+        It 'pushes commits and shows what went with Quiet=<Quiet>' -ForEach @(
+            @{ Quiet = $true }; @{ Quiet = $false }
+        ) {
+            $name = 'pu-go-' + $Quiet
+            New-Linked $name | Out-Null
             Add-Commit 'f.txt' '1' 'local'
-            $r = gx push -PassThru -Quiet
+            $r = gx push -PassThru -Quiet:$Quiet
             $r.Ok | Should -BeTrue
-            (git rev-parse HEAD) | Should -Be (git -C (Join-Path $script:Sandbox 'remotes/pu-go.git') rev-parse main)
+            (($r.Rows | Where-Object Level -eq 'detail').Value -join "`n") | Should -Match 'local'
+            (git rev-parse HEAD) | Should -Be (git -C (Join-Path $script:Sandbox "remotes/$name.git") rev-parse main)
         }
         It 'sets the upstream for a new branch' {
             New-Linked 'pu-new' | Out-Null
@@ -1964,6 +2008,20 @@ Complete-Line './gx.ps1 setup -TokenStorage '
 
             @($ast.ParamBlock.Parameters.Name.VariablePath.UserPath) |
                 Should -Be @($functionAst.Body.ParamBlock.Parameters.Name.VariablePath.UserPath)
+            foreach ($parameter in $ast.ParamBlock.Parameters) {
+                $name = $parameter.Name.VariablePath.UserPath
+                $counterpart = $functionAst.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq $name }
+                @($parameter.Attributes | ForEach-Object { $_.Extent.Text -replace '\s', '' }) |
+                    Should -Be @($counterpart.Attributes | ForEach-Object { $_.Extent.Text -replace '\s', '' }) -Because "$name must accept the same types and values through both entry points"
+            }
+        }
+        It 'has no duplicate top-level function definitions' {
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:GxFile, [ref]$tokens, [ref]$errors)
+            $duplicates = $ast.EndBlock.Statements |
+                Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } |
+                Group-Object Name | Where-Object Count -gt 1
+            $duplicates | Should -BeNullOrEmpty -Because 'a later function silently replaces an earlier one'
         }
         It 'reuses gx completion for both direct launchers after gx is loaded' {
             foreach ($line in './gx.ps1 sw', './gx sw') {
@@ -2028,6 +2086,16 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             $j.Mode | Should -Be 'Status'
             $j.Ok | Should -BeTrue
         }
+        It 'accepts config -Reload through the script' {
+            try {
+                Write-GxConfig @{ branch = 'audit-branch'; originType = 'github' }
+                $j = (& $script:Run @('config', '-Reload', '-Json')) -join "`n" | ConvertFrom-Json
+                $LASTEXITCODE | Should -Be 0
+                $j.Data.config.Loaded | Should -BeTrue
+                $j.Data.config.Branch | Should -Be 'audit-branch'
+                $j.Data.config.OriginType | Should -Be 'github'
+            } finally { Reset-GxConfig }
+        }
         It 'dot-sourcing defines the command and neither runs anything nor exits the host' {
             $o = & $script:Pwsh -NoLogo -NoProfile -Command ". '$($script:GxFile)'; 'defined=' + [bool](Get-Command gx -ErrorAction SilentlyContinue); 'still-alive'" 2>&1
             ($o -join ' ') | Should -Match 'defined=True'
@@ -2074,6 +2142,270 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             ($output -join ' ') | Should -Match 'gx=True'
             ($output -join ' ') | Should -Match 'helper=False'
             ($output -join ' ') | Should -Match 'completion=.*Switch'
+        }
+    }
+
+    Describe 'live menu styling' {
+        BeforeEach {
+            $script:MenuColorWas = $script:GxColorOn
+            Reset-GxConfig
+            $script:GxColorOn = $true
+        }
+        AfterEach { $script:GxColorOn = $script:MenuColorWas; Reset-GxConfig }
+
+        It 'styles hashes in pastel magenta, descriptions in grey italics, and controls in bold pastel cyan' {
+            $items = @([pscustomobject]@{ Label = 'main [local]'; Description = 'abc1234  fix: parse input'; Hash = 'abc1234'; Value = 'main' })
+            $state = @{ Index = 0; Offset = 0; Filter = ''; Mode = 'Card' }
+            $frame = _GxMenuFrame $items 'switch' $state @{ Width = 100; Height = 24 }
+            $frame | Should -Match ([regex]::Escape("$([char]27)[38;5;182mabc1234"))
+            $frame | Should -Match ([regex]::Escape("$([char]27)[38;5;244;3m  fix: parse input"))
+            $frame | Should -Match ([regex]::Escape("$([char]27)[38;5;117;1m Up/Down"))
+            $frame | Should -Match ([regex]::Escape("$([char]27)[38;5;151;1m> main"))
+            $items[0].Description | Should -Be 'abc1234  fix: parse input'
+            $items[0].Value | Should -Be 'main'
+        }
+
+        It 'merges partial role styles and numeric colour shorthand without changing other defaults' {
+            Write-GxConfig @{ palette = @{ menu = @{
+                hash = 180; description = @{ italic = $false; bold = $true }; controls = @{ color = 153 }
+            } } }
+            $script:GxConfig.Palette.Menu.hash.Color | Should -Be 180
+            $script:GxConfig.Palette.Menu.description.Color | Should -Be 244
+            $script:GxConfig.Palette.Menu.description.Italic | Should -BeFalse
+            $script:GxConfig.Palette.Menu.description.Bold | Should -BeTrue
+            $script:GxConfig.Palette.Menu.controls.Color | Should -Be 153
+            $script:GxConfig.Palette.Menu.controls.Bold | Should -BeTrue
+            $script:GxConfig.Palette.hash | Should -Be 214
+            $script:GxConfigState.Notes | Should -BeNullOrEmpty
+            $r = gx config -PassThru -Quiet
+            $r.Data.config.MenuPalette.hash.Color | Should -Be 180
+        }
+
+        It 'reports invalid palette.menu <Case> while retaining safe defaults' -ForEach @(
+            @{ Case = 'section'; Value = 'wrong' }
+            @{ Case = 'role'; Value = @{ surprise = 117 } }
+            @{ Case = 'color'; Value = @{ hash = 256 } }
+            @{ Case = 'boolean'; Value = @{ controls = @{ bold = 'yes' } } }
+            @{ Case = 'property'; Value = @{ title = @{ blink = $true } } }
+        ) {
+            Write-GxConfig @{ user = 'preserved'; palette = @{ menu = $Value } }
+            $script:GxConfigState.Loaded | Should -BeTrue
+            $script:GxConfigState.Notes.Count | Should -BeGreaterThan 0
+            $script:GxConfig.User | Should -Be 'preserved'
+            $script:GxConfig.Palette.Menu.hash.Color | Should -Be 182
+            $script:GxConfig.Palette.Menu.controls.Bold | Should -BeTrue
+        }
+
+        It 'keeps coloured frames within every terminal width and plain frames identical after stripping styles' {
+            $items = @([pscustomobject]@{ Label = 'a long branch name ' * 10; Description = 'abc1234  fix: long subject ' * 10; Hash = 'abc1234'; Value = 1 })
+            foreach ($width in 24, 60, 100) {
+                foreach ($mode in 'Card', 'Inline', 'Minimal', 'Pager') {
+                    $state = @{ Index = 0; Offset = 0; Filter = ''; Mode = $mode }
+                    $size = @{ Width = $width; Height = 16 }
+                    $script:GxColorOn = $true
+                    $coloured = _GxMenuFrame $items 'switch' $state $size
+                    foreach ($line in ($coloured -split "`r`n")) { (Get-ClapVisibleLength $line) | Should -BeLessThan $width }
+                    $script:GxColorOn = $false
+                    $plain = _GxMenuFrame $items 'switch' $state $size
+                    $plain | Should -Not -Match '\x1b'
+                    ($coloured -replace '\x1b\[[0-9;]*m', '') | Should -Be $plain
+                }
+            }
+        }
+
+        It 'honours NO_COLOR for bold and italics as well as colours' {
+            $script:GxColorOn = _GxUseColor # test sandbox sets NO_COLOR=1
+            (_GxMenuCell 'test' 10 'controls') | Should -Be 'test      '
+            (_GxMenuCell 'test' 10 'description') | Should -Be 'test      '
+        }
+
+        It 'includes short hashes in branch choices and ref menu descriptions' {
+            New-TestRepo 'menu-hashes' -Commit | Out-Null
+            $hash = git rev-parse --short HEAD
+            (@(_GxSwitchChoices 'origin')[0]).Hash | Should -Be $hash
+            Mock _GxShowMenu { $Items[0].Hash | Should -Be $hash; $Items[0].Description | Should -Match ('^' + $hash); $Items[0].Value }
+            (_GxLiveSelection Log) | Should -Be 'refs/heads/main'
+        }
+    }
+
+    Describe 'shared live menus' {
+        BeforeEach {
+            Mock _GxCanPrompt { $true }
+            Mock _GxMenuEnter {}
+            Mock _GxMenuLeave {}
+            Mock _GxMenuWrite {}
+            Mock _GxMenuSize { @{ Width = 100; Height = 24 } }
+            Mock _GxMenuKeyAvailable { $true }
+            $script:GxMenuState = @{ Mode = 'Card'; Last = @{} }
+            $script:MenuKeys = [System.Collections.Generic.Queue[object]]::new()
+            Mock _GxReadPickerKey { $script:MenuKeys.Dequeue() }
+            function Add-MenuKey([string]$Key, [char]$Character = [char]0) {
+                $script:MenuKeys.Enqueue([pscustomobject]@{ Key = $Key; KeyChar = $Character; Modifiers = 0 })
+            }
+        }
+
+        It 'bounds every display mode to a <Width>x<Height> terminal' -ForEach @(
+            @{ Width = 24; Height = 10 }; @{ Width = 60; Height = 16 }; @{ Width = 120; Height = 30 }
+        ) {
+            $items = @(1..40 | ForEach-Object { [pscustomobject]@{ Label = "branch/$_-" + ('x' * 150); Description = 'Long details ' * 50; Value = $_ } })
+            foreach ($mode in 'Card', 'Inline', 'Minimal', 'Pager') {
+                $state = @{ Index = 39; Offset = 0; Filter = 'long'; Mode = $mode }
+                $frame = _GxMenuFrame $items 'switch' $state @{ Width = $Width; Height = $Height }
+                $lines = @($frame -split "`r`n")
+                $lines.Count | Should -BeLessThan $Height
+                foreach ($line in $lines) { (Get-ClapVisibleLength $line) | Should -BeLessThan $Width }
+            }
+        }
+
+        It 'supports paging, display modes, literal filtering and remembered selection' {
+            $items = @(1..40 | ForEach-Object { [pscustomobject]@{ Label = "branch[$_]"; Description = "work $_"; Value = $_ } })
+            Add-MenuKey PageDown; Add-MenuKey End; Add-MenuKey Home; Add-MenuKey Tab
+            Add-MenuKey B '['; Add-MenuKey D '2'; Add-MenuKey D ']'; Add-MenuKey Enter
+            (_GxShowMenu $items 'test') | Should -Be 2
+            $script:GxMenuState.Mode | Should -Be 'Inline'
+            Add-MenuKey Enter
+            (_GxShowMenu $items 'test') | Should -Be 2
+            Should -Invoke _GxMenuLeave -Times 2 -Exactly
+        }
+
+        It 'scrolls long descriptions in Pager mode on narrow terminals and bounds the offset' {
+            $items = @([pscustomobject]@{ Label = 'one'; Description = ('start ' * 40) + 'last-line'; Value = 1 })
+            $state = @{ Index = 0; Offset = 0; Filter = ''; Mode = 'Pager' }
+            $size = @{ Width = 40; Height = 16 }
+            $first = _GxMenuFrame $items 'pager' $state $size
+            $state.Offset = 999
+            $last = _GxMenuFrame $items 'pager' $state $size
+            $last | Should -Match 'last-line'
+            $last | Should -Not -Be $first
+            $state.Offset | Should -BeLessThan 999
+        }
+
+        It 'restores the terminal on cancellation and on rendering failure' {
+            $items = @([pscustomobject]@{ Label = 'one'; Description = 'test'; Value = 1 })
+            Add-MenuKey Escape
+            (_GxShowMenu $items 'cancel') | Should -BeNullOrEmpty
+            Mock _GxMenuWrite { throw 'render failed' }
+            { _GxShowMenu $items 'error' } | Should -Throw '*render failed*'
+            Should -Invoke _GxMenuLeave -Times 2 -Exactly
+        }
+
+        It 'redraws after resize without a keypress' {
+            $script:SizePolls = 0
+            Mock _GxMenuSize { $script:SizePolls++; @{ Width = $(if ($script:SizePolls -eq 1) { 100 } else { 60 }); Height = 24 } }
+            Mock _GxMenuKeyAvailable { $script:SizePolls -gt 1 }
+            Add-MenuKey Escape
+            _GxShowMenu @([pscustomobject]@{ Label = 'one'; Description = 'test'; Value = 1 }) 'resize'
+            Should -Invoke _GxMenuWrite -Times 2 -Exactly
+        }
+
+        It 'opens the branch listing as a selectable switch menu with <Flag>' -ForEach @(
+            @{ Flag = 'Live' }; @{ Flag = 'IT' }
+        ) {
+            New-Linked ('live-branch-' + $Flag) | Out-Null
+            git branch feat/selected
+            Mock _GxSelectBranch { [pscustomobject]@{ Target = 'feat/selected'; Remote = 'origin' } }
+            $options = @{ $Flag = $true }
+            gx branch @options
+            $LASTEXITCODE | Should -Be 0
+            (git branch --show-current) | Should -Be 'feat/selected'
+        }
+
+        It 'retains remote tracking when a remote-only branch is selected' {
+            New-Linked 'live-remote' | Out-Null
+            git branch feat/remote
+            git push -q origin feat/remote 2>&1 | Out-Null
+            git branch -D feat/remote 2>&1 | Out-Null
+            Mock _GxSelectBranch { 'feat/remote' }
+            gx switch -IT
+            $LASTEXITCODE | Should -Be 0
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be 'origin/feat/remote'
+        }
+
+        It 'keeps cancellation and DryRun from switching branches' {
+            New-Linked 'live-dry' | Out-Null
+            git branch feat/selected
+            Mock _GxSelectBranch { 'feat/selected' }
+            gx switch -Live -DryRun
+            (git branch --show-current) | Should -Be 'main'
+            Mock _GxSelectBranch { $null }
+            gx switch -Live
+            $LASTEXITCODE | Should -Be 0
+            (git branch --show-current) | Should -Be 'main'
+        }
+
+        It 'routes reference, template and destination selections through existing handlers' {
+            New-Linked 'live-actions' | Out-Null
+            Mock _GxShowMenu { $Items[0].Value }
+            Mock _GxLog {}
+            Mock _GxDiff {}
+            Mock _GxIgnoreMode {}
+            Mock _GxOpen {}
+            gx log -Live; gx diff -Live; gx ignore -Live; gx open -Live
+            Should -Invoke _GxLog -Times 1 -ParameterFilter { $o.Branch -like 'refs/heads/*' }
+            Should -Invoke _GxDiff -Times 1 -ParameterFilter { $o.Base -like 'refs/heads/*' }
+            Should -Invoke _GxIgnoreMode -Times 1 -ParameterFilter { $o.Names.Count -eq 1 }
+            Should -Invoke _GxOpen -Times 1 -ParameterFilter { $o.What -eq 'repo' }
+        }
+
+        It 'rejects noninteractive, unsupported and destructive combinations without opening a menu' {
+            New-Linked 'live-invalid' | Out-Null
+            Mock _GxShowMenu { throw 'menu must not open' }
+            Mock _GxCanPrompt { $false }
+            (gx branch -IT -Quiet -PassThru).Ok | Should -BeFalse
+            $json = gx switch -Live -Json | ConvertFrom-Json
+            $json.Ok | Should -BeFalse
+            Mock _GxCanPrompt { $true }
+            gx branch -Live -Delete unmerged
+            $LASTEXITCODE | Should -Be 1
+            gx push -Live
+            $LASTEXITCODE | Should -Be 1
+            Should -Invoke _GxShowMenu -Times 0 -Exactly
+        }
+    }
+
+    Describe 'debug command writer' {
+        It 'prints commands before streamed output and records them separately from trace' {
+            New-Linked 'debug-order' | Out-Null
+            Add-Commit 'debug.txt' 'next' 'debug commit'
+            $screen = (& { gx push -Debug -CommandTrace } 6>&1 | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $screen.IndexOf('[debug] git push') | Should -BeGreaterOrEqual 0
+            $screen.IndexOf('[debug] git push') | Should -BeLessThan $screen.IndexOf('To /')
+            $screen | Should -Match '\[trace\]'
+            $script:GxDebug | Should -BeFalse
+            $script:GxInvocationActive | Should -BeFalse
+        }
+
+        It 'masks secrets, quotes arguments and reports dry-run commands without polluting JSON' {
+            New-TestRepo 'debug-masking' -Commit | Out-Null
+            git remote add origin 'https://gitlab.com/sgkens/debug-masking.git'
+            $output = gx setup -TokenStorage Url -Debug -DryRun -Json
+            $output | Should -Not -Match ([regex]::Escape($script:Token))
+            $r = $output | ConvertFrom-Json
+            $r.Ok | Should -BeTrue
+            @($r.Data.debug | Where-Object Planned).Count | Should -BeGreaterThan 0
+            ($r.Data.debug.Command -join ' ') | Should -Match 'set-url origin https://sgkens:\*\*\*\*@'
+            (_GxFormatCommand @('commit', '-m', "it's a test")) | Should -Be "git commit -m 'it''s a test'"
+            (gx status -PassThru -Quiet).Data.ContainsKey('debug') | Should -BeFalse
+        }
+
+        It 'includes semver Git reads and native log commands' {
+            New-TestRepo 'debug-semver' -Commit | Out-Null
+            git tag v1.0.0
+            $r = gx semver -Debug -PassThru -Quiet
+            ($r.Data.debug.Command -join ' ') | Should -Match 'git describe'
+            ($r.Data.debug.Command -join ' ') | Should -Match 'git log'
+            Mock _GxGitLive { _GxDebugCommand $ArgList }
+            $r = gx log -Debug -PassThru -Quiet -NoPager
+            ($r.Data.debug.Command -join ' ') | Should -Match 'git --no-pager log'
+        }
+
+        It 'resets debug state after exceptions and supports Debug false' {
+            New-TestRepo 'debug-state' -Commit | Out-Null
+            (gx status -Debug:$false -PassThru -Quiet).Data.ContainsKey('debug') | Should -BeFalse
+            Mock _GxStatus { throw 'test failure' }
+            { gx status -Debug -Quiet } | Should -Throw '*test failure*'
+            $script:GxDebug | Should -BeFalse
+            $script:GxInvocationActive | Should -BeFalse
         }
     }
 
@@ -2373,6 +2705,97 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             $r.LastTag  | Should -Be '2.0.0'
         }
 
+        It 'uses the selected release suffix on <Tag>' -ForEach @(
+            @{ Tag = 'v0.43.7-release' }; @{ Tag = '0.43.7-release' }
+        ) {
+            git commit --allow-empty -qm 'feat: historical feature'
+            git tag $Tag
+            git commit --allow-empty -qm 'fix: after release'
+            $r = Get-SemVer -TagSuffix '-release'
+            $r.LastTag | Should -Be $Tag
+            $r.Version | Should -Be '0.43.8'
+            $r.CommitsScanned | Should -Be 1
+        }
+
+        It 'automatically detects release tags when no stable tags exist: <Tag>' -ForEach @(
+            @{ Tag = 'v0.43.7-release' }; @{ Tag = '0.43.7-release' }
+        ) {
+            git commit --allow-empty -qm 'feat: historical feature'
+            git tag $Tag
+            git commit --allow-empty -qm 'fix: after release'
+            $r = Get-SemVer
+            $r.LastTag | Should -Be $Tag
+            $r.Version | Should -Be '0.43.8'
+            $r.CommitsScanned | Should -Be 1
+        }
+
+        It 'does not restart versioning when auto-detected release tags are unreachable' {
+            git commit --allow-empty -qm 'chore: seed'
+            git switch -qc release-line
+            git commit --allow-empty -qm 'chore: release'
+            git tag v0.43.7-release
+            git switch -q main
+            git commit --allow-empty -qm 'fix: current branch'
+            { Get-SemVer } | Should -Throw '*v0.43.7-release*none is reachable*'
+            (Get-SemVer -Base v0.43.7-release).Version | Should -Be '0.43.8'
+            $r = gx semver -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            $r.Data.ContainsKey('semver') | Should -BeFalse
+        }
+
+        It 'matches suffixes literally and skips malformed or prerelease candidates' {
+            git commit --allow-empty -qm 'feat: base'
+            git tag v1.2.3-release.1
+            git commit --allow-empty -qm 'fix: after release'
+            git tag v9.0.0-releaseX1
+            git tag v01.2.3-release.1
+            git tag v2.0.0-release.1-rc.1
+            $r = Get-SemVer -TagSuffix '-release.1'
+            $r.LastTag | Should -Be 'v1.2.3-release.1'
+            $r.Version | Should -Be '1.2.4'
+        }
+
+        It 'keeps default and suffixed tag families separate' {
+            git commit --allow-empty -qm 'feat: seed'
+            git tag v1.2.3
+            git commit --allow-empty -qm 'fix: release fix'
+            git tag v4.5.6-release
+            (Get-SemVer).Version | Should -Be '1.2.4'
+            (Get-SemVer -TagSuffix '-release').Version | Should -Be '4.5.6'
+        }
+
+        It 'requires an explicit base when matching tags are on another branch' {
+            git commit --allow-empty -qm 'chore: seed'
+            git switch -qc release-line
+            git commit --allow-empty -qm 'chore: release'
+            git tag v0.43.7-release
+            git switch -q main
+            git commit --allow-empty -qm 'feat: current branch feature'
+            { Get-SemVer -TagSuffix '-release' } | Should -Throw '*none is reachable*'
+            $r = Get-SemVer -TagSuffix '-release' -Base v0.43.7-release
+            $r.LastTag | Should -Be 'v0.43.7-release'
+            $r.Version | Should -Be '0.44.0'
+            $r.CommitsScanned | Should -Be 1
+        }
+
+        It 'validates explicit bases as existing tags in the selected family' {
+            git commit --allow-empty -qm 'chore: seed'
+            git tag v1.2.3
+            { Get-SemVer -Base main } | Should -Throw '*must be a release tag*'
+            { Get-SemVer -Base v9.9.9 } | Should -Throw '*does not exist*'
+            { Get-SemVer -TagSuffix '-release' -Base v1.2.3 } | Should -Throw '*must be a release tag*'
+        }
+
+        It 'reports incomplete shallow history instead of inventing a baseline' {
+            git commit --allow-empty -qm 'feat: seed'
+            $source = (Get-Location).Path
+            $clone = Join-Path $script:Sandbox 'shallow-semver'
+            git clone -q --depth 1 ([uri]::new($source, [UriKind]::Absolute).AbsoluteUri) $clone
+            $LASTEXITCODE | Should -Be 0
+            Set-Location $clone
+            { Get-SemVer } | Should -Throw '*shallow checkout*'
+        }
+
         It 'custom -PatchTypes and -MinorTypes are respected' {
             Set-Content a.txt x; git add -A; git commit -qm 'docs: update readme'
             $r = Get-SemVer -MinorTypes @('docs') -PatchTypes @('fix')
@@ -2542,6 +2965,116 @@ Complete-Line './gx.ps1 setup -TokenStorage '
 
     # =====================================================================================
     Describe 'gx semver mode' {
+        It 'uses the configured suffix and CLI overrides through <EntryPoint>' -ForEach @(
+            @{ EntryPoint = 'function' }; @{ EntryPoint = 'script' }
+        ) {
+            try {
+                Write-GxConfig @{ semver = @{ tagSuffix = '-release.1' } }
+                New-TestRepo ('sem-config-' + $EntryPoint) -Commit | Out-Null
+                git tag v1.2.3
+                git tag v4.5.6-release.1
+                git tag v7.8.9-other
+                git commit --allow-empty -qm 'fix: after release'
+                foreach ($case in @(
+                    @{ Args = @{}; Tag = 'v4.5.6-release.1'; Version = '4.5.7' }
+                    @{ Args = @{ TagSuffix = '-other' }; Tag = 'v7.8.9-other'; Version = '7.8.10' }
+                    @{ Args = @{ Prefex = '-other' }; Tag = 'v7.8.9-other'; Version = '7.8.10' }
+                    @{ Args = @{ TagSuffix = '' }; Tag = 'v1.2.3'; Version = '1.2.4' }
+                )) {
+                    $options = $case.Args
+                    if ($EntryPoint -eq 'function') { $r = gx semver @options -PassThru -Quiet }
+                    else {
+                        $arguments = @('-NoLogo', '-NoProfile', '-File', $script:GxFile, 'semver', '-Json')
+                        foreach ($key in $options.Keys) { $arguments += @("-$key", $options[$key]) }
+                        $output = & $script:Pwsh @arguments
+                        $LASTEXITCODE | Should -Be 0
+                        $r = $output -join "`n" | ConvertFrom-Json
+                    }
+                    $r.Ok | Should -BeTrue
+                    $r.Data.semver.LastTag | Should -Be $case.Tag
+                    $r.Data.semver.Version | Should -Be $case.Version
+                }
+                $config = gx config -PassThru -Quiet
+                $config.Data.config.Semver.TagSuffix | Should -Be '-release.1'
+                (Row $config 'semver suffix').Value | Should -Be '-release.1'
+            } finally { Reset-GxConfig }
+        }
+
+        It 'reloads suffix settings and distinguishes empty from automatic' {
+            try {
+                Write-GxConfig @{ semver = @{ tagSuffix = '-release' } }
+                New-TestRepo 'sem-config-reload' -Commit | Out-Null
+                git tag v4.5.6-release
+                (gx semver -PassThru -Quiet).Data.semver.Version | Should -Be '4.5.6'
+                @{ semver = @{ tagSuffix = '' } } | ConvertTo-Json | Set-Content $env:GX_CONFIG
+                gx config -Reload -Quiet
+                (gx semver -PassThru -Quiet).Data.semver.LastTag | Should -BeNullOrEmpty
+                Write-GxConfig @{ semver = @{ tagSuffix = $null } }
+                (gx semver -PassThru -Quiet).Data.semver.Version | Should -Be '4.5.6'
+            } finally { Reset-GxConfig }
+        }
+
+        It 'reports invalid semver config <Case> and keeps automatic detection' -ForEach @(
+            @{ Case = 'section'; Value = 'release'; Note = 'semver must be an object' }
+            @{ Case = 'suffix'; Value = @{ tagSuffix = @('-release') }; Note = 'semver.tagSuffix must be a string or null' }
+            @{ Case = 'unknown key'; Value = @{ tagSufix = '-release' }; Note = 'semver.tagSufix is not a known setting' }
+        ) {
+            try {
+                Write-GxConfig @{ semver = $Value }
+                $script:GxConfigState.Loaded | Should -BeTrue
+                $script:GxConfigState.Notes | Should -Contain ($Note + $(if ($Case -ne 'unknown key') { '; using automatic tag detection' }))
+                $script:GxConfig.Semver.TagSuffix | Should -BeNullOrEmpty
+            } finally { Reset-GxConfig }
+        }
+
+        It 'auto-detects release tags through <EntryPoint>' -ForEach @(
+            @{ EntryPoint = 'function' }; @{ EntryPoint = 'script' }
+        ) {
+            New-TestRepo ('sem-auto-release-' + $EntryPoint) -Commit | Out-Null
+            git tag v0.43.7-release
+            git commit --allow-empty -qm 'fix: after release'
+            if ($EntryPoint -eq 'function') {
+                $r = gx semver -PassThru -Quiet
+            } else {
+                $output = & $script:Pwsh -NoLogo -NoProfile -File $script:GxFile semver -Json
+                $LASTEXITCODE | Should -Be 0
+                $r = $output -join "`n" | ConvertFrom-Json
+            }
+            $r.Ok | Should -BeTrue
+            $r.Data.semver.LastTag | Should -Be 'v0.43.7-release'
+            $r.Data.semver.Version | Should -Be '0.43.8'
+        }
+
+        It 'forwards <Parameter> to the calculator through <EntryPoint>' -ForEach @(
+            @{ Parameter = 'TagSuffix'; EntryPoint = 'function' }
+            @{ Parameter = 'Prefex'; EntryPoint = 'function' }
+            @{ Parameter = 'TagSuffix'; EntryPoint = 'script' }
+            @{ Parameter = 'Prefex'; EntryPoint = 'script' }
+        ) {
+            New-TestRepo ('sem-suffix-' + $Parameter + '-' + $EntryPoint) -Commit | Out-Null
+            git tag v0.43.7-release
+            git commit --allow-empty -qm 'fix: regression'
+            if ($EntryPoint -eq 'function') {
+                $options = @{ $Parameter = '-release' }
+                $r = gx semver @options -Base v0.43.7-release -PassThru -Quiet
+            } else {
+                $output = & $script:Pwsh -NoLogo -NoProfile -File $script:GxFile semver "-$Parameter" '-release' -Base v0.43.7-release -Json
+                $LASTEXITCODE | Should -Be 0
+                $r = $output -join "`n" | ConvertFrom-Json
+            }
+            $r.Ok | Should -BeTrue
+            $r.Data.semver.Version | Should -Be '0.43.8'
+            $r.Data.semver.LastTag | Should -Be 'v0.43.7-release'
+        }
+
+        It 'rejects unrecognised arguments instead of silently calculating a version' {
+            New-TestRepo 'sem-unknown-argument' -Commit | Out-Null
+            $r = gx semver -NotAnOption '-release' -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            HasRow $r 'semver' 'fail' | Should -BeTrue
+            $r.Data.ContainsKey('semver') | Should -BeFalse
+        }
+
         It 'reports version, last tag, bump and commits from a repo with a tag' {
             New-Linked 'sem1' | Out-Null
             git tag -a v1.0.0 -m 'base'
@@ -2780,10 +3313,15 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             $script:PickerKeys.Enqueue([pscustomobject]@{ Key = 'F'; KeyChar = [char]'f' })
             $script:PickerKeys.Enqueue([pscustomobject]@{ Key = 'Enter'; KeyChar = [char]0 })
             Mock _GxReadPickerKey { $script:PickerKeys.Dequeue() }
-            Mock _GxRenderBranchPicker { 3 }
-            Mock _GxClearBranchPicker {}
+            Mock _GxCanPrompt { $true }
+            Mock _GxMenuEnter {}
+            Mock _GxMenuLeave {}
+            Mock _GxMenuSize { @{ Width = 80; Height = 24 } }
+            Mock _GxMenuKeyAvailable { $true }
+            Mock _GxMenuWrite {}
             _GxSelectBranch $choices | Should -Be 'feat/cache'
-            Should -Invoke _GxRenderBranchPicker -Times 2 -Exactly
+            Should -Invoke _GxMenuWrite -Times 2 -Exactly
+            Should -Invoke _GxMenuLeave -Times 1 -Exactly
         }
 
         It 'uses the picker when no branch is supplied in an interactive terminal' {
@@ -2919,6 +3457,158 @@ Complete-Line './gx.ps1 setup -TokenStorage '
 
     # =====================================================================================
     Describe 'push edge cases' {
+        It 'overwrites local tag counterparts while preserving branches and remote-only tags' {
+            New-Linked 'pu-tags-only-force' | Out-Null
+            $target = Join-Path $script:Sandbox 'remotes/pu-tags-only-force.git'
+            $remoteHead = git -C $target rev-parse main
+            git tag -a release -m 'old annotation'
+            git tag light
+            git push -q origin --tags 2>&1 | Out-Null
+            git -C $target tag remote-only main
+            Add-Commit 'next.txt' 'next' 'unpublished branch commit'
+            git tag -f -a release -m 'replacement annotation' 2>&1 | Out-Null
+            git tag -f light 2>&1 | Out-Null
+            git tag new-tag
+            git config remote.origin.push 'refs/heads/main:refs/heads/main'
+            $r = gx push -TagsOnly -Force -PassThru -Quiet
+            $r.Ok | Should -BeTrue
+            foreach ($tag in 'release', 'light', 'new-tag') {
+                (git -C $target rev-parse "refs/tags/$tag") | Should -Be (git rev-parse "refs/tags/$tag")
+            }
+            (git -C $target rev-parse refs/tags/remote-only) | Should -Be $remoteHead
+            (git -C $target rev-parse main) | Should -Be $remoteHead
+            (git for-each-ref '--format=%(refname)' refs/tags/) | Should -Not -Contain 'refs/tags/remote-only'
+        }
+
+        It 'refuses replacement without Force and returns failure' {
+            New-Linked 'pu-tags-only-reject' | Out-Null
+            $target = Join-Path $script:Sandbox 'remotes/pu-tags-only-reject.git'
+            git tag release
+            git push -q origin --tags 2>&1 | Out-Null
+            $oldTag = git rev-parse refs/tags/release
+            Add-Commit 'next.txt' 'next' 'new commit'
+            git tag -f release 2>&1 | Out-Null
+            $r = gx push -TagsOnly -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            (git -C $target rev-parse refs/tags/release) | Should -Be $oldTag
+        }
+
+        It 'previews tag replacement without changing either repository' {
+            New-Linked 'pu-tags-only-dry' | Out-Null
+            $target = Join-Path $script:Sandbox 'remotes/pu-tags-only-dry.git'
+            git tag release
+            git push -q origin --tags 2>&1 | Out-Null
+            $oldTag = git rev-parse refs/tags/release
+            Add-Commit 'next.txt' 'next' 'new commit'
+            git tag -f release 2>&1 | Out-Null
+            $localTag = git rev-parse refs/tags/release
+            $r = gx push -TagsOnly -Force -DryRun -CommandTrace -PassThru -Quiet
+            $r.Ok | Should -BeTrue
+            $pushes = @($r.Data.trace | Where-Object Command -Like 'git push *')
+            $pushes.Count | Should -Be 1
+            $pushes[0].Executed | Should -BeFalse
+            $pushes[0].Command | Should -Match '--force origin refs/tags/\*:refs/tags/\*'
+            (git -C $target rev-parse refs/tags/release) | Should -Be $oldTag
+            (git rev-parse refs/tags/release) | Should -Be $localTag
+        }
+
+        It 'pushes to the selected remote from detached HEAD without an upstream' {
+            New-Linked 'pu-tags-only-detached' | Out-Null
+            $target = New-Remote 'pu-tags-only-target'
+            git remote add mirror 'https://gitlab.com/sgkens/pu-tags-only-target.git'
+            git config --remove-section branch.main
+            git checkout -q --detach
+            git tag release
+            $r = gx push -TagsOnly -Remote mirror -PassThru -Quiet
+            $r.Ok | Should -BeTrue
+            (git -C $target rev-parse refs/tags/release) | Should -Be (git rev-parse refs/tags/release)
+            @(git -C $target for-each-ref '--format=%(refname)' refs/heads/).Count | Should -Be 0
+            @(git -C (Join-Path $script:Sandbox 'remotes/pu-tags-only-detached.git') tag).Count | Should -Be 0
+        }
+
+        It 'does nothing when there are no local tags, including with Force' {
+            New-Linked 'pu-tags-only-empty' | Out-Null
+            $target = Join-Path $script:Sandbox 'remotes/pu-tags-only-empty.git'
+            $remoteHead = git -C $target rev-parse main
+            Add-Commit 'next.txt' 'next' 'new commit'
+            $r = gx push -TagsOnly -Force -PassThru -Quiet -CommandTrace
+            $r.Ok | Should -BeTrue
+            @($r.Data.trace | Where-Object Command -Like 'git push *').Count | Should -Be 0
+            (git -C $target rev-parse main) | Should -Be $remoteHead
+        }
+
+        It 'accepts TagsOnly through the direct script and produces JSON' {
+            New-Linked 'pu-tags-only-script' | Out-Null
+            git tag release
+            $output = & $script:Pwsh -NoLogo -NoProfile -File $script:GxFile push -TagsOnly -Force -Json
+            $LASTEXITCODE | Should -Be 0
+            ($output -join "`n" | ConvertFrom-Json).Ok | Should -BeTrue
+            (git -C (Join-Path $script:Sandbox 'remotes/pu-tags-only-script.git') rev-parse refs/tags/release) | Should -Be (git rev-parse refs/tags/release)
+        }
+
+        It 'rejects branch-only options with TagsOnly before pushing' {
+            New-Linked 'pu-tags-only-options' | Out-Null
+            git tag release
+            foreach ($option in 'Mr', 'Open') {
+                $options = @{ $option = $true }
+                $r = gx push -TagsOnly @options -PassThru -Quiet -CommandTrace
+                $r.Ok | Should -BeFalse
+                @($r.Data.trace | Where-Object Command -Like 'git push *').Count | Should -Be 0
+            }
+            (gx sync -TagsOnly -Push -PassThru -Quiet).Ok | Should -BeFalse
+            foreach ($argument in 'release', '-NotAnOption') {
+                $r = gx push -TagsOnly -Force $argument -PassThru -Quiet -CommandTrace
+                $r.Ok | Should -BeFalse
+                @($r.Data.trace | Where-Object Command -Like 'git push *').Count | Should -Be 0
+            }
+        }
+
+        It 'reports missing and unavailable tag destinations as failures' {
+            New-Linked 'pu-tags-only-unavailable' | Out-Null
+            git tag release
+            (gx push -TagsOnly -Remote missing -PassThru -Quiet).Ok | Should -BeFalse
+            Remove-Item (Join-Path $script:Sandbox 'remotes/pu-tags-only-unavailable.git') -Recurse -Force
+            (gx push -TagsOnly -Force -PassThru -Quiet).Ok | Should -BeFalse
+        }
+
+        It 'pushes to an explicit remote even when the upstream is already current' {
+            New-Linked 'pu-explicit' | Out-Null
+            $target = New-Remote 'pu-explicit-target'
+            git remote add mirror 'https://gitlab.com/sgkens/pu-explicit-target.git'
+            $upstream = git rev-parse --abbrev-ref '@{u}'
+            $r = gx push -Remote mirror -PassThru -Quiet
+            $r.Ok | Should -BeTrue
+            (git -C $target rev-parse main) | Should -Be (git rev-parse HEAD)
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be $upstream
+        }
+
+        It 'contacts the remote when local tracking refs say it is current' {
+            New-Linked 'pu-stale' | Out-Null
+            $target = Join-Path $script:Sandbox 'remotes/pu-stale.git'
+            git -C $target update-ref -d refs/heads/main
+            $r = gx push -PassThru -Quiet -CommandTrace
+            $r.Ok | Should -BeTrue
+            (git -C $target rev-parse main) | Should -Be (git rev-parse HEAD)
+            @($r.Data.trace | Where-Object { $_.Command -match '^git push(?: |$)' -and $_.Executed }).Count | Should -Be 1
+        }
+
+        It 'validates GitLab-only options even when there are no new commits' {
+            [void](New-Remote 'pu-options-gh' -Url 'https://github.com/sgkens/pu-options-gh.git')
+            New-TestRepo 'pu-options-gh' -Commit | Out-Null
+            git remote add origin 'https://github.com/sgkens/pu-options-gh.git'
+            git push -q -u origin main 2>&1 | Out-Null
+            foreach ($option in 'Mr', 'CiSkip') {
+                $options = @{ $option = $true }
+                (gx push @options -PassThru -Quiet).Ok | Should -BeFalse
+            }
+        }
+
+        It 'does not report success when an apparently current remote is unavailable' {
+            New-Linked 'pu-unavailable' | Out-Null
+            Remove-Item (Join-Path $script:Sandbox 'remotes/pu-unavailable.git') -Recurse -Force
+            (gx push -PassThru -Quiet).Ok | Should -BeFalse
+        }
+
         It 'push -Tags pushes annotated tags' {
             New-Linked 'pu-tags' | Out-Null
             git tag -a v9.0.0 -m 'release'
@@ -2927,7 +3617,7 @@ Complete-Line './gx.ps1 setup -TokenStorage '
         }
 
         It 'push -Force warns about force-with-lease' {
-            New-Linked 'pu-force' | Out-Null
+            New-Linked 'pu-force-real' | Out-Null
             Add-Commit 'f.txt' '1' 'local'
             $r = gx push -Force -PassThru -Quiet
             $r.Ok | Should -BeTrue
@@ -2941,6 +3631,75 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             git push -q -u origin main 2>&1 | Out-Null
             Add-Commit 'f.txt' '1' 'local'
             (gx push -Mr -PassThru -Quiet).Ok | Should -BeFalse
+        }
+    }
+
+    Describe 'update failure safety' {
+        It 'does not push when autostash restoration conflicts after a successful rebase' {
+            $work = New-Linked 'sync-autostash-conflict'
+            $target = Join-Path $script:Sandbox 'remotes/sync-autostash-conflict.git'
+            $other = Join-Path $script:Sandbox 'work/sync-autostash-other'
+            git clone -q $target $other
+            Set-Content (Join-Path $other 'readme.md') 'remote change'
+            git -C $other add -A; git -C $other commit -qm 'remote change'
+            git -C $other push -q 2>&1 | Out-Null
+            $remoteHead = git -C $target rev-parse main
+            Set-Location $work
+            Add-Commit 'local.txt' 'new file' 'independent local commit'
+            Set-Content readme.md 'uncommitted local change'
+            Mock _GxDoPush { throw 'push must not run with autostash conflicts' }
+            $r = gx sync -Rebase -Autostash -Push -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            AnyText $r 'autostash' | Should -BeTrue
+            @(git diff --name-only --diff-filter=U) | Should -Contain 'readme.md'
+            Should -Invoke _GxDoPush -Times 0 -Exactly
+            (git -C $target rev-parse main) | Should -Be $remoteHead
+        }
+
+        It 'never pushes after a conflicting <Strategy> integration' -ForEach @(
+            @{ Strategy = 'Rebase' }; @{ Strategy = 'Merge' }; @{ Strategy = 'Neither' }
+        ) {
+            $name = 'sync-conflict-' + $Strategy
+            $work = New-Linked $name
+            $target = Join-Path $script:Sandbox "remotes/$name.git"
+            $other = Join-Path $script:Sandbox "work/$name-other"
+            git clone -q $target $other
+            Set-Content (Join-Path $other 'readme.md') 'remote change'
+            git -C $other add -A
+            git -C $other commit -qm 'remote change'
+            git -C $other push -q 2>&1 | Out-Null
+            $remoteHead = git -C $target rev-parse main
+            Set-Location $work
+            Set-Content readme.md 'local change'
+            git add -A; git commit -qm 'local change'
+            $options = @{}
+            if ($Strategy -ne 'Neither') { $options[$Strategy] = $true }
+            Mock _GxDoPush { throw 'push must not run after integration failure' }
+            $r = gx sync @options -Push -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            Should -Invoke _GxDoPush -Times 0 -Exactly
+            (git -C $target rev-parse main) | Should -Be $remoteHead
+        }
+
+        It 'blocks ordinary <Mode> during an active rebase before fetching' -ForEach @(
+            @{ Mode = 'sync' }; @{ Mode = 'pull' }
+        ) {
+            New-Linked ('active-' + $Mode) | Out-Null
+            $gitDir = (git rev-parse --absolute-git-dir)
+            New-Item -ItemType Directory (Join-Path $gitDir 'rebase-merge') | Out-Null
+            $r = gx $Mode -PassThru -Quiet -CommandTrace
+            $r.Ok | Should -BeFalse
+            AnyText $r 'rebase.*progress' | Should -BeTrue
+            @($r.Data.trace | Where-Object { $_.Command -match '^git (fetch|pull|push)(?: |$)' }).Count | Should -Be 0
+        }
+
+        It 'rejects conflicting update strategies for <Mode>' -ForEach @(
+            @{ Mode = 'sync' }; @{ Mode = 'pull' }
+        ) {
+            New-Linked ('strategy-' + $Mode) | Out-Null
+            $r = gx $Mode -Rebase -Merge -PassThru -Quiet -CommandTrace
+            $r.Ok | Should -BeFalse
+            @($r.Data.trace | Where-Object { $_.Command -match '^git (fetch|pull|push)(?: |$)' }).Count | Should -Be 0
         }
     }
 }

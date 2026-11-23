@@ -11,6 +11,9 @@ All notable changes to `gx` are recorded in this file.
 
 ### Added
 
+- Configurable `palette.menu` colour/bold/italic roles, with grey italic descriptions, pastel magenta ref hashes and bold pastel menu controls; short hashes appear in branch and ref selectors.
+- Explicit `-Live` / `-IT` selection for switch, branch, log refs, diff bases, ignore templates and browser destinations, using an embedded GX adaptation of Rivet's smenu with filtering, paging, display modes and resize handling.
+- A masked command writer enabled by PowerShell's `-Debug` common parameter, showing Git commands before their output and recording them in `Data.debug` without changing normal logs or command tracing.
 - Safe standalone `gx rebase [base]` workflows with default-branch resolution, autostash, interactive todo editing, ref updates, dry-run previews, structured output, and guided continue/skip/abort conflict recovery.
 - First-class `gx stage` and `gx unstage` workflows with literal path handling, tracked/all/intent-to-add modes, interactive patch selection, unborn-branch safety, dry-run previews, and structured index summaries.
 

@@ -240,6 +240,8 @@ Every mode also accepts the common options:
 | `-Force`        | override a safety stop (the specific meaning is listed per mode)                                                                          |
 | `-Quiet`        | no output (the exit code and `-PassThru` still work)                                                                                      |
 | `-CommandTrace` | show every git command the action runs, with exit code and timing (also in `-PassThru` `Data.trace`); see [Command trace](#command-trace) |
+| `-Debug` | print masked commands before execution; also available in `Data.debug` |
+| `-Live` / `-IT` | use a selection menu for switch, branch, log, diff, ignore or open; requires an interactive terminal |
 | `-PassThru`     | also return a result object: Mode, Ok, ExitCode, Rows, Data                                                                               |
 | `-Json`         | print JSON, formatted through `jq` when available (implies `-Quiet`; not for log/diff)                                                    |
 | `-Help`         | the overview, or `gx <mode> -Help` for one mode                                                                                           |
@@ -338,6 +340,7 @@ Push with a commit preview; sets the upstream on a new branch.
 
 ```powershell
 gx push [-Remote r] [-Tags] [-Mr] [-CiSkip] [-Open] [-Force]
+gx push -TagsOnly [-Force] [-Remote r] [-DryRun]
 ```
 
 | Option      |                                                                            |
@@ -346,14 +349,26 @@ gx push [-Remote r] [-Tags] [-Mr] [-CiSkip] [-Open] [-Force]
 | `-CiSkip`   | GitLab: -o ci.skip                                                         |
 | `-Open`     | open the merge/pull-request link that the server prints after the push     |
 | `-Tags`     | also push tags                                                             |
-| `-Force`    | --force-with-lease (never a bare --force); warns on the default branch     |
+| `-TagsOnly` | push all local tags without pushing branches; keep remote-only tags      |
+| `-Force`    | branch pushes use `--force-with-lease`; with `-TagsOnly`, overwrite remote tags using `--force` |
 | `-Remote r` | push somewhere other than origin                                           |
 
 ```powershell
 gx push
 gx push -Mr -Open
 gx push -Force
+gx push -TagsOnly -Force -DryRun    # preview replacing remote tags from local tags
+gx push -TagsOnly -Force            # apply the replacement to origin
+gx push -TagsOnly -Force -Remote upstream
 ```
+
+`-TagsOnly` pushes the existing local tag objects, preserving annotations and signatures.
+It supports detached HEAD and repositories without an upstream branch. It does not
+recreate local tags, push branches, or delete remote-only tags. Omit `-Force` to push
+new tags while letting Git reject replacements. `-DryRun` prints the planned Git
+command without contacting the remote or changing refs; `-CommandTrace`, `-Json`,
+and `-PassThru` also work. `-Mr` and `-Open` are branch options and cannot be used
+with `-TagsOnly`. GitLab's `-CiSkip` remains available.
 
 > Failures are translated: auth, not found (with the push-to-create story per provider), permission, rejected, network.
 
@@ -849,20 +864,30 @@ gx sweep -Depth 3
 
 Calculates the **next SemVer version** from Conventional Commits in Git history without creating a tag.
 Finds the nearest reachable stable tag (`vX.Y.Z` or `X.Y.Z`) and scans commits made after it.
+When the repository has no stable tags, `vX.Y.Z-release` and `X.Y.Z-release` tags
+are detected automatically. Use `-TagSuffix` to select another literal suffix.
+Set `semver.tagSuffix` in your config to choose a default suffix; an explicit
+`-TagSuffix` (or `-Prefex`) overrides that setting.
 The highest change type determines the bump, applied exactly once.
 
 ```powershell
 gx semver
+gx semver [-TagSuffix suffix] [-Base tag]
 gx semver [-MinorTypes feat] [-PatchTypes fix,perf]
 ```
 
 | Option              |                                                       |
 | ------------------- | ----------------------------------------------------- |
+| `-TagSuffix suffix` | literal tag suffix, e.g. `-release` (alias: `-Prefex`) |
+| `-Base tag` | explicit release-tag baseline, including outside HEAD's ancestry |
 | `-MinorTypes types` | commit types that bump MINOR (default: `feat`)        |
 | `-PatchTypes types` | commit types that bump PATCH (default: `fix`, `perf`) |
 
 ```powershell
 gx semver                                          # next version, uses defaults
+gx semver -TagSuffix '-release'                     # select release-suffixed tags
+gx semver -TagSuffix ''                             # stable tags only, overriding config
+gx semver -Base v0.43.7-release                      # explicit baseline after a history rewrite
 gx semver -MinorTypes feat,docs -PatchTypes fix    # custom bump rules
 gx semver -PassThru                                # result object: Data.semver
 gx semver -Json | ConvertFrom-Json                 # machine-readable
@@ -871,6 +896,66 @@ gx semver -Json | ConvertFrom-Json                 # machine-readable
 > Scans from the nearest reachable stable SemVer tag to HEAD. One bump is applied per release
 > regardless of how many commits of that type exist. The result is stored in `Data.semver` when
 > using `-PassThru` or `-Json` for scripting and CI pipelines.
+>
+> Matching tags outside the current branch history cause an error instead of a
+> reset to `0.0.0`. Fetch complete history and tags, then select a known release
+> with `-Base` when working across rewritten or divergent histories. An explicit
+> baseline scans `tag..HEAD`; review that range because rewritten commits can
+> appear as new commits. The command does not fetch or move tags automatically.
+
+## Interactive selection
+
+`-Live` (alias `-IT`) opens the embedded GX menu adapted from Rivet's `smenu`.
+Ordinary commands keep their current behaviour; `gx switch` without a branch
+continues to open the menu automatically in a terminal.
+
+```powershell
+gx switch -IT                  # choose a local or remote branch
+gx switch feature -Live        # start with a filter
+gx branch -Live                # list local branches, then select one to switch
+gx branch -All -IT             # include remote branches
+gx log -Live -NoPager           # select a branch or tag to inspect
+gx diff -Live -Stat             # select a comparison base
+gx ignore -Live                # select a gitignore template to add
+gx open -Live -Print            # select a destination and print its URL
+```
+
+Type to filter labels and descriptions; Backspace edits the filter. Up/Down,
+Home/End and PageUp/PageDown navigate, Enter selects, and Escape cancels without
+running the action. Tab or Shift+Tab cycles Card, Inline, Minimal and Pager;
+PageUp/PageDown scroll the description in Pager mode. The menu redraws on resize,
+remembers its display mode and last selection within the session, and restores
+the terminal when it exits. It uses GX palette colours and respects `NO_COLOR`.
+Live-menu colours and emphasis are configured under `palette.menu`; defaults use
+grey italic descriptions and commit messages, pastel magenta hashes, bold pastel
+cyan controls, a bold lavender title and a bold soft-green selection.
+
+Menus reject CI, redirected input/output, `-Quiet`, `-Json` and `-PassThru` so
+scripts cannot block waiting for input. `-DryRun` can be combined with selection:
+the chosen action is previewed using its existing dry-run behaviour. Explicit
+creation/deletion options, fixed log refs, and fixed diff bases cannot be mixed
+with `-Live`; use the corresponding command directly instead.
+
+## Command debugging
+
+PowerShell already provides `-Debug` as a common parameter. GX uses it to print
+the complete, masked Git command **before** execution and before Git's output.
+The command writer is separate from ordinary result rows and from post-execution
+timing traces; it does not open a PowerShell debug confirmation prompt.
+
+```powershell
+gx push -TagsOnly -Force -Debug -DryRun
+gx status -Debug -CommandTrace
+(gx semver -Debug -Quiet -PassThru).Data.debug
+```
+
+Captured Git calls, streaming writes, native log/diff/editor calls, semver reads,
+credential-helper probes and browser launches use the debug writer. Arguments
+are quoted for display, credential values are masked, and commands against other
+folders include `-C`. Dry-run writes are labelled `[debug:dry]`. `-Quiet` and
+`-Json` suppress debug display; `Data.debug` still contains the masked command
+sequence, directory and `Planned` dry-run flag. `-Debug:$false` disables it.
+Debug state is cleared after each invocation, including failures.
 
 ## Command trace
 
@@ -1042,6 +1127,7 @@ For example, a minimal user config can contain:
 ```json
 {
   "originType": "github",
+  "semver": { "tagSuffix": "-release" },
   "providers": { "github": { "tokenVar": "GITHUB_API_KEY" } },
   "palette": { "subject": 252, "body": 250 }
 }
@@ -1053,11 +1139,17 @@ requires `-Force`. `-Server` overrides the server, including self-hosted install
 URLs and credential helpers in `.git/config`; it does not save command flags to the user config. There is no
 automatic per-repository `.gx.json` overlay; use `$env:GX_CONFIG` to select another user config file.
 
+`semver.tagSuffix` is a literal suffix, such as `"-release"`. Set it to `null`
+(the default) to keep automatic tag detection, or `""` to use stable tags only.
+After editing, run `gx config -Reload`; `gx config` shows the selected suffix.
+This setting affects `gx semver`; it does not rename tags or change `gx tag`.
+
 | Key                                       | Meaning                                                                                                                        |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `user`, `namespace`, `branch`, `logCount` | your account, default namespace for bare repo names, initial/default branch, log length                                        |
 | `originType`                              | `gitlab` (default), `github`, `gitea`, or `custom`; default for new remotes and bare clone names                               |
 | `tokenHelperShell`                        | `PowerShell` (default, requires `pwsh` on PATH) or `Sh`; re-run `gx setup` to refresh existing helpers                         |
+| `semver.tagSuffix`                        | default literal suffix for `gx semver`; `null` = automatic, `""` = stable tags only; `-TagSuffix` overrides it                 |
 | `providers`                               | `gitlab`/`github`/`gitea` -> `server`, `tokenVar` (the built-in providers only)                                                |
 | `hosts`                                   | map a self-hosted host to a provider, e.g. `"git.corp.example": "gitlab"` (used for token variable, error hints and `gx open`) |
 | `identity`, `identities`                  | `name`/`email` written to a repo's _local_ config on setup/clone/init **only if it has none**; `identities` is per host        |
@@ -1067,12 +1159,47 @@ automatic per-repository `.gx.json` overlay; use `$env:GX_CONFIG` to select anot
 | `traceLog`                                | file that `-CommandTrace` appends to (same as `$env:GX_TRACE_LOG`)                                                             |
 | `gitignore`                               | `default` templates for `gx init`, and your own `templates`                                                                    |
 | `recommended`                             | the global git settings `gx doctor -Fix` applies (only where unset)                                                            |
-| `palette`                                 | 256-colour codes: `label ok warn err dim mode hash subject body modified untracked author date ...`                            |
+| `palette`                                 | 256-colour codes for ordinary output; `menu` contains live-menu colour and emphasis roles (see below)                         |
 
 The file-status and log accents can be overridden independently: `palette.modified` defaults to `216`
 (pastel orange), `palette.untracked` to `151` (soft green), `palette.author` to `117` (soft cyan), and
 `palette.date` to `109` (muted teal). `NO_COLOR` and redirected output remain plain; result objects and JSON
 never include display colours.
+
+Live menus have independent roles under `palette.menu`, so styling them does not
+change ordinary logs or status output:
+
+| Role | Default colour (xterm-256) | Default emphasis |
+| --- | --- | --- |
+| `title` | `183` — pastel lavender | bold |
+| `controls` | `117` — pastel cyan | bold |
+| `label` | `252` — soft white | normal |
+| `selected` | `151` — pastel green | bold |
+| `description` | `244` — grey, including commit messages | italic |
+| `hash` | `182` — pastel magenta | normal |
+| `border` | `60` — muted slate blue | normal |
+
+Each role accepts a colour number or a partial object containing `color`, `bold`
+and `italic`. Colours must be integers from 0 to 255; emphasis values must be
+JSON booleans. Unspecified properties retain their defaults. Invalid menu style
+properties produce config notes and retain the corresponding defaults.
+
+```json
+{
+  "palette": {
+    "menu": {
+      "hash": 182,
+      "description": { "color": 244, "italic": true },
+      "controls": { "color": 117, "bold": true },
+      "selected": { "color": 151, "bold": true }
+    }
+  }
+}
+```
+
+Run `gx config -Reload` after editing. The effective menu styles are available in
+`(gx config -Quiet -PassThru).Data.config.MenuPalette`. `NO_COLOR` disables
+colour, bold and italic styling together; selection data and labels stay plain.
 
 Built-in `.gitignore` templates: `secrets os editor powershell node python dotnet hugo jekyll eleventy php rust go`
 (`gx ignore -List`). Blocks are marked `# gx:<name>` so re-applying adds nothing twice.
