@@ -440,12 +440,16 @@ Describe 'gx' {
             HasRow $r 'migrated' | Should -BeTrue
             ($r.Rows.Value -join ' ') | Should -Not -Match ([regex]::Escape($script:Token))
         }
-        It 'strips a token from an existing push url too' {
+        It 'strips a token from an existing push URL and preserves other endpoints' {
             New-TestRepo 's-push' -Commit | Out-Null
             git remote add origin 'https://gitlab.com/sgkens/s-push.git'
             git config --local --add remote.origin.pushurl "https://sgkens:$($script:Token)@gitlab.com/sgkens/s-push.git"
-            gx setup -Quiet
-            LocalCfg | Should -Not -Match ([regex]::Escape($script:Token))
+            git config --local --add remote.origin.pushurl 'ssh://git@mirror.example:2222/sgkens/s-push'
+            (gx setup -Quiet -PassThru).Ok | Should -BeTrue
+            $urls = @(git config --local --get-all remote.origin.pushurl)
+            $urls | Should -HaveCount 2
+            $urls[0] | Should -Be 'https://gitlab.com/sgkens/s-push.git'
+            $urls[1] | Should -Be 'ssh://git@mirror.example:2222/sgkens/s-push'
         }
         It 'rejects a credential-bearing -PushUrl before changing configuration unless Url storage is explicit' {
             New-TestRepo 's-push-explicit' -Commit | Out-Null
@@ -942,6 +946,40 @@ Describe 'gx' {
                 $r.Ok | Should -BeFalse
                 ($r.Data.guard -join ' ') | Should -Match 'limit 5 MB'
             }
+            It 'blocks an oversized indexed blob even after the worktree copy is replaced' {
+                New-TestRepo 'g-indexed-size' -Commit | Out-Null
+                [IO.File]::WriteAllBytes((Join-Path (Get-Location) 'asset.bin'), [byte[]]::new(6MB))
+                git add -- asset.bin
+                Set-Content asset.bin 'small worktree copy'
+                $before = git rev-parse HEAD
+                $r = gx commit 'try staged blob' -Quiet -PassThru
+                $r.Ok | Should -BeFalse
+                ($r.Data.guard -join ' ') | Should -Match 'asset.bin.*limit 5 MB'
+                (git rev-parse HEAD) | Should -Be $before
+            }
+            It 'recognizes an added line beginning with two plus signs as content' {
+                New-TestRepo 'g-plus-content' -Commit | Out-Null
+                $env:GITEA_API_KEY = 'test-own-secret-gx-123'
+                try {
+                    Set-Content 'plain file.txt' "++ $env:GITEA_API_KEY"
+                    git add -- 'plain file.txt'
+                    $r = gx commit 'try added content' -Quiet -PassThru
+                    $r.Ok | Should -BeFalse
+                    ($r.Data.guard -join ' ') | Should -Match 'plain file.txt.*token env vars'
+                    ($r | ConvertTo-Json -Depth 6) | Should -Not -Match 'test-own-secret-gx-123'
+                } finally { $env:GITEA_API_KEY = $null }
+            }
+            It 'uses repository-relative allow paths when called from a subdirectory' {
+                Write-GxConfig @{ guard = @{ allowPaths = @('fixture dir/*') } }
+                try {
+                    New-TestRepo 'g-subdir-allow' -Commit | Out-Null
+                    New-Item -ItemType Directory 'fixture dir' | Out-Null
+                    Set-Content 'fixture dir/.env' '-----BEGIN RSA PRIVATE KEY-----'
+                    git add -A
+                    Set-Location 'fixture dir'
+                    (gx commit 'allowed fixture' -Quiet -PassThru).Ok | Should -BeTrue
+                } finally { Reset-GxConfig }
+            }
             It '-NoGuard overrides once and says so' {
                 New-TestRepo 'g-no' | Out-Null
                 Set-Content .env 'A=1'
@@ -1344,6 +1382,18 @@ Describe 'gx' {
             (gx unstage '-odd.txt' -PassThru -Quiet).Ok | Should -BeTrue
             (git diff --cached --name-only) | Should -Not -Contain '-odd.txt'
         }
+        It 'does not expand bracket pathspecs when staging or unstaging a literal file' {
+            New-TestRepo 'st-brackets' -Commit | Out-Null
+            Set-Content -LiteralPath 'item[1].txt' -Value 'literal'
+            Set-Content 'item1.txt' 'different'
+            (gx stage 'item[1].txt' -PassThru -Quiet).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -HaveCount 1
+            @(git diff --cached --name-only) | Should -Contain 'item[1].txt'
+            git add -- item1.txt
+            (gx unstage 'item[1].txt' -PassThru -Quiet).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -HaveCount 1
+            @(git diff --cached --name-only) | Should -Contain 'item1.txt'
+        }
         It 'unstages selected paths or the whole index without changing files' {
             New-TestRepo 'unstage-head' -Commit | Out-Null
             Set-Content one.txt one; Set-Content two.txt two; git add -- one.txt two.txt
@@ -1400,6 +1450,44 @@ Describe 'gx' {
             New-Linked 'u2' | Out-Null
             (gx undo -PassThru -Quiet).Ok | Should -BeFalse
             (gx undo -Force -PassThru -Quiet).Ok | Should -BeTrue
+        }
+        It 'preserves the current branch when undo reaches a shallow boundary' {
+            $source = New-TestRepo 'u-shallow-source' -Commit
+            Add-Commit file.txt data 'second'
+            $clone = Join-Path $script:Sandbox 'u-shallow-clone'
+            git clone -q --depth 1 ([uri]::new($source).AbsoluteUri) $clone
+            Set-Location $clone
+            git rev-parse --is-shallow-repository | Should -Be 'true'
+            $head = git rev-parse HEAD
+            $r = gx undo -Force -PassThru -Quiet
+            $r.Ok | Should -BeFalse
+            AnyText $r 'deepen the repository' | Should -BeTrue
+            (git rev-parse HEAD) | Should -Be $head
+        }
+        It 'counts first-parent commits when undoing a merge' {
+            New-TestRepo 'u-merge-history' -Commit | Out-Null
+            git switch -qc side
+            Add-Commit side.txt first 'side one'
+            Add-Commit side.txt second 'side two'
+            git switch -q main
+            Add-Commit main.txt first 'main one'
+            $prior = git rev-parse HEAD
+            git merge --no-ff -qm merge side
+            $r = gx undo -PassThru -Quiet
+            $r.Ok | Should -BeTrue
+            ($r.Rows | Where-Object Level -eq detail).Value | Should -Match 'merge'
+            (git rev-parse HEAD) | Should -Be $prior
+        }
+        It 'tracks the requested remote when several remotes have the same branch' {
+            New-TestRepo 'sw-explicit-remote' -Commit | Out-Null
+            git remote add origin https://example.invalid/origin.git
+            git remote add mirror https://example.invalid/mirror.git
+            git update-ref refs/remotes/origin/topic HEAD
+            git update-ref refs/remotes/mirror/topic HEAD
+            git config checkout.defaultRemote origin
+            $r = gx switch topic -Remote mirror -PassThru -Quiet
+            $r.Ok | Should -BeTrue
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be 'mirror/topic'
         }
         It 'undo works on the very first commit' {
             New-TestRepo 'u3' -Commit | Out-Null
@@ -1585,8 +1673,11 @@ Describe 'gx' {
             AnyText $r 'would migrate' | Should -BeTrue
         }
         It '-Fix migrates a plaintext remote to the env helper' {
-            $r = gx sweep $script:SweepRoot -Fix -PassThru -Quiet
             $g = Join-Path $script:SweepRoot 'gamma'
+            git -C $g config --local --add remote.origin.pushurl "https://sgkens:$($script:Token)@gitlab.com/sgkens/gamma.git"
+            git -C $g config --local --add remote.origin.pushurl 'ssh://git@mirror.example:2222/sgkens/gamma'
+            $r = gx sweep $script:SweepRoot -Fix -PassThru -Quiet
+            @(git -C $g config --local --get-all remote.origin.pushurl) | Should -Contain 'ssh://git@mirror.example:2222/sgkens/gamma'
             (git -C $g config --local --get remote.origin.url) | Should -Be 'https://gitlab.com/sgkens/gamma.git'
             (git -C $g config --local -l) -join "`n" | Should -Not -Match ([regex]::Escape($script:Token))
             (git -C $g config --local -l) -join "`n" | Should -Match 'GITLAB_API_KEY'
@@ -3355,7 +3446,7 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             Mock _GxSelectBranch { 'feat/dry-picked' }
             $output = (& { gx switch -DryRun } 6>&1 | Out-String)
             $LASTEXITCODE | Should -Be 0
-            $output | Should -Match 'switch feat/dry-picked'
+            $output | Should -Match 'switch -- feat/dry-picked'
             (git branch --show-current) | Should -Be 'main'
         }
 

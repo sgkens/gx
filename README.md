@@ -65,7 +65,7 @@
 
 - **Git only.** No GitLab/GitHub API calls, ever. Everything is `git` plus URLs built from your remote.
 - **Tokens stay in environment variables by default.** A host-scoped credential helper reads them at push/pull time; plaintext URL storage requires explicit opt-in.
-- **Safe by default.** Fast-forward-only pulls, `--force-with-lease` (never bare `--force`), a secrets/size guard on
+- **Safe by default.** Fast-forward-only pulls, `--force-with-lease` for branch pushes, a secrets/size guard on
   every commit, protected default branch, `-DryRun` on anything that changes state.
 - **Scriptable.** Every mode sets `$LASTEXITCODE` and can return an object (`-PassThru`) or JSON (`-Json`). If `jq` is available, gx uses it to validate and format JSON; otherwise it returns PowerShell's JSON unchanged.
 - **Direct script or module.** Run/dot-source `gx.ps1`, or import `gx.psd1` to expose only the public `gx` command. PowerShell 7.3+, git 2.28+ recommended.
@@ -509,7 +509,7 @@ gx stage new-file.ps1 -Intent
 gx stage src/app.ps1 -Patch
 ```
 
-Paths are passed to Git after `--`, so filenames beginning with a dash remain literal. `-Patch` requires an interactive terminal, except when previewed with `-DryRun`.
+Explicit paths are literal, including filenames with brackets or a leading dash. `-Patch` requires an interactive terminal, except when previewed with `-DryRun`.
 
 #### `gx unstage`
 
@@ -545,7 +545,7 @@ gx undo
 gx undo -Count 2
 ```
 
-> Also works on the very first commit of a repository.
+> Counts commits along the current branch's first-parent history, so a merge counts as one commit. It can undo a root commit while on a branch and stops if shallow history hides the parent it needs.
 
 #### `gx tag`
 
@@ -1071,8 +1071,9 @@ _before_ the first commit, so `.env` is normally never staged at all; the guard 
 
 - `pull`/`sync` are fast-forward-only by default and say what to do when the branches diverged (exit code 1). `-Rebase`,
   `-Merge`, `-Autostash` are explicit; a conflict while re-applying an autostash is reported rather than glossed over.
-- `push -Force` is `--force-with-lease`, never bare `--force`, and warns on the default branch. `commit -Amend -Push` on a
-  commit that is already upstream is refused unless you add `-Force`.
+- `push -Force` uses `--force-with-lease` for branch pushes and warns on the default branch. `push -TagsOnly -Force` and
+  `tag -Force -Push` when replacing an existing tag use `--force` for tags. `commit -Amend -Push` on a commit that is
+  already upstream requires `-Force`.
 - `undo` refuses when the commit is already on the upstream (unless `-Force`); it is a soft reset, so the changes stay staged.
 - `branch -Delete/-Clean` never delete the current or default branch; unmerged branches need `-Force`.
 - `setup` will not repoint an existing remote at a different host or repository without `-Force`.
@@ -1250,7 +1251,7 @@ Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser    # once
 Invoke-Pester ./tests -Output Detailed
 ```
 
-361 tests. Everything runs in a throw-away sandbox: a temp folder, a private global git config (`GIT_CONFIG_GLOBAL`), bare
+The tests run in a throw-away sandbox: a temp folder, a private global git config (`GIT_CONFIG_GLOBAL`), bare
 repositories standing in for GitLab/GitHub through `url.<path>.insteadOf`, and fake tokens. **No network, and your real git
 config and `~/.gx.json` are never read or written.** Coverage: URL parsing, masking, error translation, config loading,
 the credential helper (a real `git credential fill`, with the variable set and unset), `setup` (idempotence, migration,
@@ -1285,12 +1286,15 @@ Stated plainly, so you know what has and has not been exercised:
   _error translations_ are tested against the messages those servers are known to send, and `push -Mr/-CiSkip` is tested as the
   git command it builds (`-DryRun`); a local remote does not honour push options, so the merge-request creation itself is unproven here.
 - `gx open` only prints and launches URLs; its browser launch is untested (its URL building is tested for all three providers).
+- With `gx commit -Tracked`, the size guard measures files in the working tree. If a Git clean filter can expand a file, stage it first and run `gx commit` so the guard measures the resulting Git blob.
 - `gx sweep` runs repos one after another; on hundreds of repos it takes a while (`status` makes about 15 git calls and `doctor`
   about 20 - measured, not yet optimised).
 - `log` and `diff` stream git's output, so they cannot be returned as objects or `-Json`.
 - CI currently exercises Linux. Windows and macOS behavior still needs runners before claiming full cross-platform verification.
 
 ## Repository layout
+
+`gx.ps1` stays standalone. Use the editor's region folding to navigate Git execution, the commit guard and index operations, individual commands, terminal rendering, configuration, and the public entry point.
 
 ```
 gx.ps1               the tool (dot-source it)

@@ -4,8 +4,16 @@ All notable changes to `gx` are recorded in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Check staged blob sizes and scan added patch lines without relying on the working copy or the user's diff configuration.
+- Preserve branches when undo reaches a shallow history boundary and count merge commits along the first-parent history.
+- Honor the requested remote when switching to a remote branch, and treat explicit staging and unstaging paths literally.
+- Preserve other push destinations when removing credentials from a remote’s configured push URLs.
+
 ### Changed
 
+- Organize the standalone script into foldable regions and separate commit guard checks from the commit workflow.
 - Use pastel orange for tracked status paths and soft green for untracked paths, with matching commit summaries and separate status branch/commit accents.
 - Use soft cyan for log authors and muted teal for dates; expose the new accents through the shared palette.
 
