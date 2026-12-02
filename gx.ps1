@@ -58,7 +58,7 @@ using namespace System.Collections.Generic
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Commit', 'Push', 'Pull', 'Sync',
+    [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                  'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
                  'Check', 'Doctor', 'Sweep', 'Semver', 'Help')]
     [string]$Mode,
@@ -87,6 +87,8 @@ param(
     [switch]$Json,
     [switch]$Quiet,
     [switch]$CommandTrace,
+    [Alias('IT')]
+    [switch]$Live,
 
     [ValidateSet('Compact', 'Full')]
     [string]$Detail = 'Compact',
@@ -124,6 +126,7 @@ param(
 
     [string]$Remote,
     [switch]$Tags,
+    [switch]$TagsOnly,
     [switch]$Mr,
     [switch]$CiSkip,
     [switch]$Open,
@@ -142,6 +145,7 @@ param(
     [switch]$Lightweight,
 
     [switch]$Create,
+    [switch]$Reload,
     [switch]$Clean,
     [string]$Delete,
     [switch]$Print,
@@ -161,13 +165,13 @@ param(
     [string]$MirrorUrl,
     [switch]$MirrorRefs,
 
+    [Alias('Prefex')]
+    [string]$TagSuffix,
     [string[]]$MinorTypes,
     [string[]]$PatchTypes
 )
 
-# =====================================================================
-#  CONFIG - edit this block to customise
-# =====================================================================
+#region Configuration defaults
 function _GxDefaultConfig {
 @{
     User     = 'sgkens'          # override per shell with $env:GX_USER
@@ -183,7 +187,18 @@ function _GxDefaultConfig {
     Gitignore = @{ Default = @('secrets', 'os', 'editor'); Templates = @{} }
     TokenHelperShell = 'PowerShell' # PowerShell (pwsh) | Sh; both read process environment variables
     LogCount = 25                # default -Count for Log (0 = unlimited)
-    Palette  = @{ label = 39; ok = 114; warn = 214; err = 203; dim = 244; hash = 214; mode = 141; subject = 252; body = 250; modified = 216; untracked = 151; author = 117; date = 109 }
+    Semver = @{ TagSuffix = $null } # null = automatic tag family; empty string = stable tags only
+    Palette  = @{ label = 39; ok = 114; warn = 214; err = 203; dim = 244; hash = 214; mode = 141; subject = 252; body = 250; modified = 216; untracked = 151; author = 117; date = 109
+        Menu = @{
+            title = @{ Color = 183; Bold = $true; Italic = $false }
+            controls = @{ Color = 117; Bold = $true; Italic = $false }
+            label = @{ Color = 252; Bold = $false; Italic = $false }
+            selected = @{ Color = 151; Bold = $true; Italic = $false }
+            description = @{ Color = 244; Bold = $false; Italic = $true }
+            hash = @{ Color = 182; Bold = $false; Italic = $false }
+            border = @{ Color = 60; Bold = $false; Italic = $false }
+        }
+    }
     CommitTypes = @('feat', 'fix', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'chore', 'revert', 'wip', 'deps', 'release')
     # gx doctor -Fix sets these globally, only where UNSET (add -Force to override)
     Recommended = [ordered]@{ 'init.defaultBranch' = 'main'; 'push.autoSetupRemote' = 'true'; 'fetch.prune' = 'true'; 'pull.ff' = 'only' }
@@ -221,10 +236,20 @@ $script:GxConfig = _GxDefaultConfig
 $__gxAlias = Get-Command gx -CommandType Alias -ErrorAction SilentlyContinue
 if ($__gxAlias) { Write-Warning "gx: alias 'gx' -> '$($__gxAlias.Definition)' takes precedence over this function." }
 Remove-Variable __gxAlias -ErrorAction SilentlyContinue
+#endregion
 
-# ================================e=====================================
-#  OUTPUT HELPERS (ANSI 256-colour, NO_COLOR aware)
-# =====================================================================
+#region Semantic version calculation
+function _GxSemverGit {
+    param([string[]]$GitArgs)
+    if ($script:GxInvocationActive) {
+        $result = _GxGit $GitArgs
+        $global:LASTEXITCODE = $result.Code
+        return $result.Lines
+    }
+    $output = & git @GitArgs
+    $global:LASTEXITCODE = $LASTEXITCODE
+    return $output
+}
 
 function Get-SemVer {
     <#
@@ -263,10 +288,13 @@ function Get-SemVer {
         refactor!: c
             -> 2.0.0
 
-    Only exact stable SemVer tags are considered release tags:
+    Stable SemVer tags are considered release tags:
 
         1.2.3
         v1.2.3
+
+    If the repository has no stable tags, exact X.Y.Z-release and vX.Y.Z-release
+    tags are selected automatically. Other suffixes require -TagSuffix.
 
     Tags such as these are ignored:
 
@@ -292,6 +320,17 @@ function Get-SemVer {
     Shallow repositories are permitted when a valid release tag is reachable.
     If no release tag can be found in a shallow checkout, the function stops
     rather than silently calculating a potentially incorrect version.
+
+    .PARAMETER TagSuffix
+    Literal release-tag suffix, for example -release for v1.2.3-release.
+    Omit to prefer stable tags, falling back to -release when no stable tags
+    exist in the repository. An explicit empty string selects stable tags only.
+    Prefex is a compatibility alias. gx semver also uses config semver.tagSuffix
+    when this parameter is omitted; the standalone calculator does not read config.
+
+    .PARAMETER Base
+    Explicit release tag to use as the baseline, including when it is not an
+    ancestor of HEAD. Only commits in that tag..HEAD range are scanned.
 
     .PARAMETER MinorTypes
     Conventional Commit types that trigger a MINOR release.
@@ -376,7 +415,11 @@ function Get-SemVer {
         [string[]]$PatchTypes = @(
             'fix',
             'perf'
-        )
+        ),
+
+        [Alias('Prefex')]
+        [string]$TagSuffix = '',
+        [string]$Base
     )
 
     process {
@@ -396,7 +439,7 @@ function Get-SemVer {
             # Validate repository
             # ---------------------------------------------------------------------
 
-            & git rev-parse --is-inside-work-tree 2>$null | Out-Null
+            _GxSemverGit @('rev-parse', '--is-inside-work-tree') 2>$null | Out-Null
 
             if ($LASTEXITCODE -ne 0) {
                 throw 'The current directory is not inside a Git repository.'
@@ -442,7 +485,7 @@ function Get-SemVer {
             # Handle a repository with no commits
             # ---------------------------------------------------------------------
 
-            & git rev-parse --verify HEAD 2>$null | Out-Null
+            _GxSemverGit @('rev-parse', '--verify', 'HEAD') 2>$null | Out-Null
 
             if ($LASTEXITCODE -ne 0) {
                 return [PSCustomObject]@{
@@ -469,7 +512,19 @@ function Get-SemVer {
                 '^(?:v)?' +
                 '(?<major>0|[1-9]\d*)\.' +
                 '(?<minor>0|[1-9]\d*)\.' +
-                '(?<patch>0|[1-9]\d*)$'
+                '(?<patch>0|[1-9]\d*)' + [Regex]::Escape($TagSuffix) + '$'
+
+            if (-not $PSBoundParameters.ContainsKey('TagSuffix')) {
+                $repositoryTags = @(_GxSemverGit @('tag', '--list'))
+                if ($LASTEXITCODE -ne 0) { throw "git tag failed with exit code $LASTEXITCODE." }
+                $stableTags = @($repositoryTags | Where-Object { [Regex]::IsMatch($_, $semVerTagPattern, [RegexOptions]::CultureInvariant) })
+                if (-not $stableTags.Count) {
+                    $releasePattern = $semVerTagPattern.Substring(0, $semVerTagPattern.Length - 1) + '-release$'
+                    if (@($repositoryTags | Where-Object { [Regex]::IsMatch($_, $releasePattern, [RegexOptions]::CultureInvariant) }).Count) {
+                        $semVerTagPattern = $releasePattern
+                    }
+                }
+            }
 
 
             # ---------------------------------------------------------------------
@@ -497,8 +552,16 @@ function Get-SemVer {
             $lastTag = $null
             $tagMatch = $null
 
-            while ($true) {
-                $candidate = & git @describeArgs 2>$null
+            if ($Base) {
+                $tagMatch = [Regex]::Match($Base, $semVerTagPattern, [RegexOptions]::CultureInvariant)
+                if (-not $tagMatch.Success) { throw "Base '$Base' must be a release tag matching the selected TagSuffix." }
+                _GxSemverGit @('rev-parse', '--verify', "refs/tags/$Base^{commit}") 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "Base release tag '$Base' does not exist or does not reference a commit." }
+                $lastTag = $Base
+            }
+
+            while (-not $lastTag) {
+                $candidate = _GxSemverGit $describeArgs 2>$null
 
                 if ($LASTEXITCODE -ne 0 -or -not $candidate) {
                     break
@@ -539,9 +602,16 @@ function Get-SemVer {
                 [uint64]$minor = $tagMatch.Groups['minor'].Value
                 [uint64]$patch = $tagMatch.Groups['patch'].Value
 
-                $range = "$lastTag..HEAD"
+                $range = "refs/tags/$lastTag..HEAD"
             }
             else {
+                $repositoryTags = @(_GxSemverGit @('tag', '--list'))
+                if ($LASTEXITCODE -ne 0) { throw "git tag failed with exit code $LASTEXITCODE." }
+                $matchingTags = @($repositoryTags | Where-Object { [Regex]::IsMatch($_, $semVerTagPattern, [RegexOptions]::CultureInvariant) })
+                if ($matchingTags.Count) {
+                    $tagNames = ($matchingTags | Sort-Object) -join ', '
+                    throw "Matching release tags exist ($tagNames), but none is reachable from HEAD. Select an explicit baseline with -Base <tag>, or switch to the tagged history."
+                }
                 [uint64]$major = 0
                 [uint64]$minor = 0
                 [uint64]$patch = 0
@@ -556,13 +626,13 @@ function Get-SemVer {
                 # has never had a release.
                 # -------------------------------------------------------------
 
-                $isShallow = & git rev-parse --is-shallow-repository 2>$null
+                $isShallow = _GxSemverGit @('rev-parse', '--is-shallow-repository') 2>$null
 
                 if (
                     $LASTEXITCODE -eq 0 -and
                     ([string]$isShallow).Trim() -eq 'true'
                 ) {
-                    throw 'afaf'
+                    throw 'No matching release tag is reachable in this shallow checkout. Fetch complete history and tags before calculating a version.'
                 }
             }
 
@@ -589,7 +659,7 @@ function Get-SemVer {
             }
 
             $commitHashes = @(
-                & git @logArgs
+                _GxSemverGit $logArgs
             )
 
             if ($LASTEXITCODE -ne 0) {
@@ -655,11 +725,7 @@ function Get-SemVer {
 
             foreach ($hash in $commitHashes) {
                 $messageLines = @(
-                    & git show `
-                        '--no-patch' `
-                        '--no-color' `
-                        '--format=%B' `
-                        $hash
+                    _GxSemverGit @('show', '--no-patch', '--no-color', '--format=%B', $hash)
                 )
 
                 if ($LASTEXITCODE -ne 0) {
@@ -796,7 +862,9 @@ function Get-SemVer {
     }
 
 }
+#endregion
 
+#region Terminal palette, formatting and ANSI layout
 function Get-TerminalPalette {
     <#
      _____                   _
@@ -1365,7 +1433,9 @@ function Clap {
 
 # Uncomment if dropping this into a module file instead of dot-sourcing directly:
 # Export-ModuleMember -Function Clap, 'Pad-AnsiString', 'Get-ClapVisibleLength', 'Set-ClapAnsiPattern' -Alias 'New-ClapString'
+#endregion
 
+#region Embedded ShellDock worker
 # BEGIN EMBEDDED SHELLDOCK (source: New-ShellDock.psm1)
 function New-ShellDock {
     <#
@@ -1567,7 +1637,9 @@ function New-ShellDock {
     }
 }
 # END EMBEDDED SHELLDOCK
+#endregion
 
+#region Console output and redaction
 function _GxUseColor {
     if ($env:NO_COLOR) { return $false }
     return -not [Console]::IsOutputRedirected
@@ -1643,6 +1715,13 @@ function _GxRow {
     Write-Host (Clap -Strings (' [' + (_GxC $col $tag) + ']'), (_GxC $p.label $Label), $shownValue -Width 7, 16, 0 -Separator ' ')
 }
 
+function _GxCommitDisplay {
+    param([string]$Text)
+    $p = $script:GxConfig.Palette
+    if ($Text -notmatch '^(?<hash>[0-9a-f]{7,40}) (?<subject>.+)$') { return (_GxC $p.dim $Text) }
+    return ((_GxC $p.hash $Matches.hash) + ' ' + (_GxC $p.subject $Matches.subject))
+}
+
 function _GxLine {
     param([string]$Text, [switch]$Commit)
     if ($null -ne $script:GxRows) { [void]$script:GxRows.Add([pscustomobject]@{ Level = 'detail'; Label = ''; Value = (_GxMask $Text) }) }
@@ -1668,16 +1747,36 @@ function _GxHeader {
     Write-Host (' ' + (_GxC $p.label 'gx') + '  ' + (_GxC $p.mode $Mode.ToLower()) + '  ' +
         (_GxC $p.dim ([string][char]0x25B8)) + ' ' + (_GxMask $Extra))
 }
+#endregion
 
-# =====================================================================
-#  GIT WRAPPERS
-# =====================================================================
-# =====================================================================
-#  COMMAND TRACE  (-CommandTrace): every git command an action runs, with exit code and timing
-# =====================================================================
+#region Command tracing and Git execution
 $script:GxTrace     = $false
 $script:GxTraceLog  = $null
 $script:GxTraceMode = ''
+$script:GxDebug = $false
+$script:GxDebugCommands = $null
+$script:GxInvocationActive = $false
+
+function _GxFormatCommand {
+    param([string[]]$ArgList, [string]$Program = 'git')
+    return (_GxMask ($Program + ' ' + (($ArgList | ForEach-Object {
+        if ($_ -eq '' -or $_ -match '[\s"''`$;&|<>()]') { "'" + ($_ -replace "'", "''") + "'" } else { $_ }
+    }) -join ' ')))
+}
+
+function _GxDebugCommand {
+    # Separate from normal log rows: emit before execution and retain masked data.
+    param([string[]]$ArgList, [string]$Program = 'git', [switch]$Planned)
+    if (-not $script:GxDebug) { return }
+    $command = _GxFormatCommand $ArgList $Program
+    $record = [pscustomobject]@{ Seq = $script:GxDebugCommands.Count + 1; Command = $command
+        Planned = [bool]$Planned; Dir = $(if ($script:GxDir) { $script:GxDir } else { (Get-Location).Path }) }
+    $script:GxDebugCommands.Add($record)
+    if (-not $script:GxQuiet) {
+        $prefix = if ($Planned) { '[debug:dry]' } else { '[debug]' }
+        Write-Host ('  ' + (_GxC $script:GxConfig.Palette.dim $prefix) + ' ' + $command)
+    }
+}
 
 function _GxTraceLogPath {
     $pth = if ($env:GX_TRACE_LOG) { $env:GX_TRACE_LOG } else { $script:GxConfig.TraceLog }
@@ -1692,7 +1791,7 @@ function _GxTrace {
     $gitKind = $Kind -in 'read', 'write', 'live', 'dry'
     $dir = if ($script:GxDir) { $script:GxDir } else { (Get-Location).Path }
     $cmd = if ($Text) { $Text } else {
-        'git ' + (($ArgList | ForEach-Object { if ($_ -eq '' -or $_ -match '[\s"''`$;&|<>()]') { "'" + ($_ -replace "'", "''") + "'" } else { $_ } }) -join ' ')
+        _GxFormatCommand $ArgList
     }
     $cmd = _GxMask $cmd
     $err = @()
@@ -1756,16 +1855,17 @@ function _GxGitOutputLine {
 
 function _GxGit {
     # Captured git call. -Mutating calls are printed instead of run under -DryRun.
-    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity)
+    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines)
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false     # we read exit codes ourselves
+    $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
+    _GxDebugCommand (@($pre) + $ArgList) -Planned:($Mutating -and $script:GxDry)
     if ($Mutating -and $script:GxDry) {
         $shown = ($ArgList | ForEach-Object { if ($_ -eq '' -or $_ -match '\s') { "'$_'" } else { $_ } }) -join ' '
         _GxRow 'dry' 'git' $shown
         _GxTrace $ArgList 'dry'
         return [pscustomobject]@{ Ok = $true; Code = 0; Lines = @(); Text = '' }
     }
-    $pre   = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }      # sweep runs git against other folders
     $sw    = [System.Diagnostics.Stopwatch]::StartNew()
     $activityName = _GxFirst $Activity $ArgList[0]
     if ($activityName -in 'add', 'commit', 'clone', 'fetch', 'pull', 'push') {
@@ -1795,6 +1895,10 @@ function _GxGit {
         }
         $raw = $captured.ToArray()
         $code = $status.Code
+    } elseif ($InputLines.Count) {
+        $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $raw = $InputLines | & git @pre @ArgList 2>&1
+        $code = $LASTEXITCODE
     } else {
         $raw = & git @pre @ArgList 2>&1
         $code = $LASTEXITCODE
@@ -1809,12 +1913,20 @@ function _GxGitLive {
     # Not captured: git writes to the terminal itself (colour + pager).
     param([string[]]$ArgList)
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
+    _GxDebugCommand (@($pre) + $ArgList)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     & git @pre @ArgList
     $code = $LASTEXITCODE
     $sw.Stop()
     if ($script:GxTrace) { _GxTrace $ArgList 'live' $code $sw.ElapsedMilliseconds }
     if ($code -ne 0) { $script:GxOk = $false }
+}
+
+function _GxGitLines {
+    # Read helpers and completions should never treat Git errors as data.
+    param([string[]]$ArgList)
+    $result = _GxGit $ArgList
+    if ($result.Ok) { $result.Lines | Where-Object { $_ -and $_.Trim() } }
 }
 
 function _GxFirst {
@@ -1844,7 +1956,7 @@ function _GxRemoteUrl {
 
 function _GxRefExists {
     param([string]$Ref)
-    return (_GxGit @('rev-parse', '--verify', '-q', $Ref)).Ok
+    return (_GxGit @('rev-parse', '--verify', '-q', '--end-of-options', $Ref)).Ok
 }
 
 function _GxDefaultBranch {
@@ -1854,10 +1966,9 @@ function _GxDefaultBranch {
     foreach ($b in 'main', 'master') { if (_GxRefExists "refs/remotes/origin/$b") { return $b } }
     return $script:GxConfig.Branch
 }
+#endregion
 
-# =====================================================================
-#  URL PARSING
-# =====================================================================
+#region Remote URL parsing
 function _GxParseUrl {
     param([string]$Url)
     if (-not $Url) { return $null }
@@ -1894,16 +2005,9 @@ function _GxParseUrl {
         Clean = "https://$server/$path.git"
     }
 }
+#endregion
 
-# =====================================================================
-#  HELP
-# =====================================================================
-# =====================================================================
-#  STATUS
-# =====================================================================
-# =====================================================================
-#  SHARED SETUP HELPERS
-# =====================================================================
+#region Provider and credential setup helpers
 function _GxCheckParts {
     # Values end up in a URL and in a shell helper: validate strictly. Returns @(label, message) or $null.
     param([string]$Server, [string]$TokenVar, [string]$User, [string]$Ns, [string]$Name)
@@ -1949,6 +2053,32 @@ function _GxTokenGate {
     return [pscustomobject]@{ Ok = $true; Tok = $tok }
 }
 
+function _GxReplacePushUrls {
+    param([string]$Remote, [string[]]$Urls)
+    $key = "remote.$Remote.pushurl"
+    $unset = _GxGit @('config', '--local', '--unset-all', $key) -Mutating
+    if (-not $unset.Ok -and $unset.Code -ne 5) { _GxRow 'fail' 'push url' $unset.Text; return $false }
+    foreach ($url in $Urls) {
+        $added = _GxGit @('config', '--local', '--add', $key, $url) -Mutating
+        if (-not $added.Ok) { _GxRow 'fail' 'push url' $added.Text; return $false }
+    }
+    return $true
+}
+
+function _GxMigratePushUrls {
+    param([string]$Remote, [string[]]$Urls)
+    $cleaned = @($Urls | ForEach-Object { $_ -replace '^(https?://)[^/@]+:[^/@]*@', '$1' })
+    for ($i = 0; $i -lt $Urls.Count; $i++) {
+        if ($Urls[$i] -cne $cleaned[$i]) {
+            if (-not (_GxReplacePushUrls $Remote $cleaned)) { return $false }
+            _GxRow 'ok' 'push url' 'credentials stripped from existing push url(s)'
+            return $true
+        }
+    }
+    if ($Urls.Count) { _GxRow 'info' 'push url' ($Urls -join ', ') }
+    return $true
+}
+
 function _GxSetHelper {
     # Host-scoped, local credential helper. Env: install; Url/Manager: remove ours. Returns $true on success.
     param([string]$Server, [string]$User, [string]$TokenVar, [string]$Storage)
@@ -1964,10 +2094,9 @@ function _GxSetHelper {
     }
     return $true
 }
+#endregion
 
-# =====================================================================
-#  SETUP
-# =====================================================================
+#region Setup
 function _GxSetup {
     param([hashtable]$o)
     $root = _GxInRepo
@@ -2050,26 +2179,19 @@ function _GxSetup {
     # ---- credential helper (host-scoped, local) ---------------------------
     if (-not (_GxSetHelper $server $user $tokenVar $o.TokenStorage)) { return }
     _GxApplyIdentity $server
+    if (-not $script:GxOk) { return }
 
     # ---- push url ---------------------------------------------------------
     $cur = _GxGit @('config', '--local', '--get-all', "remote.$remote.pushurl")
     if ($o.PushUrl) {
-        [void](_GxGit @('config', '--local', '--unset-all', "remote.$remote.pushurl") -Mutating)
-        $g = _GxGit @('config', '--local', '--add', "remote.$remote.pushurl", $o.PushUrl) -Mutating
-        if (-not $g.Ok) { _GxRow 'fail' 'push url' $g.Text; return }
+        if (-not (_GxReplacePushUrls $remote @($o.PushUrl))) { return }
         _GxRow 'ok' 'push url' $o.PushUrl
-    } elseif ($cur.Ok -and $o.TokenStorage -ne 'Url' -and (@($cur.Lines | Where-Object { (_GxParseUrl $_).HasToken }).Count -gt 0)) {
-        [void](_GxGit @('config', '--local', '--unset-all', "remote.$remote.pushurl") -Mutating)
-        foreach ($x in $cur.Lines) {
-            $px = _GxParseUrl $x
-            $clean = if ($px) { $px.Clean } else { $x }
-            [void](_GxGit @('config', '--local', '--add', "remote.$remote.pushurl", $clean) -Mutating)
-        }
-        _GxRow 'ok' 'push url' 'credentials stripped from existing push url(s)'
-    } elseif ($cur.Ok) {
-        _GxRow 'info' 'push url' ($cur.Lines -join ', ')
-    } else {
+    } elseif (-not $cur.Ok) {
         _GxRow 'info' 'push url' '(same as fetch)'
+    } elseif ($o.TokenStorage -eq 'Url') {
+        _GxRow 'info' 'push url' ($cur.Lines -join ', ')
+    } elseif (-not (_GxMigratePushUrls $remote $cur.Lines)) {
+        return
     }
 
     # ---- mirror (configured by 'gx mirror') ---------------------------------
@@ -2086,13 +2208,9 @@ function _GxSetup {
         }
     }
 }
+#endregion
 
-# =====================================================================
-#  COMMIT
-# =====================================================================
-# =====================================================================
-#  INIT
-# =====================================================================
+#region Init
 function _GxInit {
     param([hashtable]$o)
     _GxHeader 'init' (Split-Path -Leaf (Get-Location).Path)
@@ -2129,13 +2247,13 @@ function _GxInit {
     if ($o.Message) {
         _GxCommit @{ Message = $o.Message; Body = $o.Body; CommitType = $o.CommitType; Scope = $o.Scope
                      AddAll = $true; Amend = $false; Push = $false; Force = $false; NoGuard = $o.NoGuard }
+        if (-not $script:GxOk) { return }
     }
     _GxSetup $o
 }
+#endregion
 
-# =====================================================================
-#  CLONE
-# =====================================================================
+#region Clone
 function _GxClone {
     param([hashtable]$o)
     _GxHeader 'clone' $o.What
@@ -2203,10 +2321,9 @@ function _GxClone {
         if ($o.NoCd) { Set-Location -LiteralPath $prev }
     }
 }
+#endregion
 
-# =====================================================================
-#  MIRROR
-# =====================================================================
+#region Mirror
 function _GxMirror {
     param([hashtable]$o)
     _GxHeader 'mirror' 'remote: mirror'
@@ -2288,10 +2405,9 @@ function _GxMirror {
         }
     }
 }
+#endregion
 
-# =====================================================================
-#  SHARED (helper vars, explain, push link, ahead/behind)
-# =====================================================================
+#region Remote diagnostics, repository state and shared push
 function _GxHelperVar {
     # Token env var named by this repo's local helper for a host (so re-running setup on a
     # self-hosted host does not need -TokenVar again).
@@ -2399,6 +2515,8 @@ function _GxFindPushLink {
 function _GxOpenUrl {
     param([string]$Url)
     if ($Url -notmatch '^https?://') { return $false }
+    $program = if ($IsWindows) { 'Start-Process' } elseif ($IsMacOS) { 'open' } else { 'xdg-open' }
+    _GxDebugCommand @($Url) -Program $program
     if ($script:GxTrace) { _GxTrace -Kind 'open' -Text "launch browser: $Url" }
     try {
         if ($IsWindows) { Start-Process $Url | Out-Null; return $true }
@@ -2434,6 +2552,7 @@ function _GxDoPush {
     $pr = _GxGit (@('push') + $PushArgs) -Mutating
     if ($pr.Ok) {
         if ($pr.Text -match '(?i)remote:.*created') { _GxRow 'ok' 'push' 'done - project created on remote (push-to-create)' }
+        elseif ($pr.Text -match '(?i)everything up.to.date') { _GxRow 'ok' 'push' 'nothing to push - remote is up to date' }
         else { _GxRow 'ok' 'push' 'done' }
         $link = _GxFindPushLink $pr.Lines
         if ($link) { $script:GxLastLink = $link; _GxRow 'info' 'link' $link }
@@ -2443,93 +2562,166 @@ function _GxDoPush {
     if ($why) { _GxRow 'fail' 'push' $why } else { _GxRow 'fail' 'push' "git exited $($pr.Code)" }
     return $false
 }
+#endregion
 
-# =====================================================================
-#  COMMIT (+ secrets / size guard)
-# =====================================================================
-function _GxScanChanges {
-    # Looks at what is about to be committed. $Spec: @('--cached') or @('HEAD').
-    # Returns a list of "path : reason" strings. Never prints a matched secret.
+#region Commit guard and commit
+function _GxDecodeGitPath {
+    # With core.quotePath=false, Git still C-quotes control characters and backslashes.
+    param([string]$Path)
+    if (-not $Path.StartsWith('"')) { return $Path }
+    $escapes = @{ a = "$([char]7)"; b = "`b"; t = "`t"; n = "`n"; v = "`v"; f = "`f"; r = "`r"; '"' = '"'; '\' = '\' }
+    return [regex]::Replace($Path.Substring(1, $Path.Length - 2), '\\([0-7]{3}|[abtnvfr"\\])', {
+        param($match)
+        $value = $match.Groups[1].Value
+        if ($value.Length -eq 3) { return [string][char][Convert]::ToInt32($value, 8) }
+        return $escapes[$value]
+    })
+}
+
+function _GxGuardAllowsPath {
+    param([string]$Path, [string[]]$Patterns)
+    foreach ($pattern in $Patterns) {
+        if ($Path -like $pattern) { return $true }
+    }
+    return $false
+}
+
+function _GxGuardDiff {
+    param([string[]]$Spec, [string[]]$Format)
+    $arguments = @('-c', 'core.quotePath=false', 'diff', '--no-relative', '--no-renames',
+        '--no-color', '--no-ext-diff', '--no-textconv') + $Format + $Spec + '--'
+    $result = _GxGit $arguments
+    if (-not $result.Ok) { throw "Git could not read the proposed changes (exit $($result.Code))." }
+    return $result.Lines
+}
+
+function _GxGuardFileRecords {
     param([string[]]$Spec)
-    $g = $script:GxConfig.Guard
-    $found = [System.Collections.Generic.List[string]]::new()
-    $root = _GxInRepo
-
-    $ns = _GxGit (@('diff', '--name-status') + $Spec)
-    $paths = [System.Collections.Generic.List[string]]::new()
-    foreach ($l in $ns.Lines) {
-        if (-not $l.Trim()) { continue }
-        $p = $l -split "`t"
-        if ($p[0] -like 'D*') { continue }
-        $paths.Add($p[$p.Count - 1])
-    }
-
-    $allow = @($g.AllowPaths)
-    $isAllowed = { param($pp) foreach ($ap in $allow) { if ($pp -like $ap) { return $true } }; return $false }
-
-    foreach ($path in $paths) {
-        if (& $isAllowed $path) { continue }
-        foreach ($rule in $g.NamePatterns) {
-            if ($path -match $rule.Re) { $found.Add("$path : $($rule.Why)"); break }
+    foreach ($line in (_GxGuardDiff $Spec @('--raw', '--no-abbrev', '--diff-filter=ACMT'))) {
+        if ($line -cnotmatch '^:[0-7]{6} (?<mode>[0-7]{6}) [a-f0-9]+ (?<blob>[a-f0-9]+) [ACMT]\t(?<path>.+)$') {
+            throw 'Git returned an unreadable changed-file record.'
         }
-        $fp = Join-Path $root $path
-        $fi = [System.IO.FileInfo]::new($fp)      # not Get-Item: that cannot see hidden files/dotfiles without -Force
-        if ($fi.Exists) {
-            $len = $fi.Length
-            if ($len -gt ($g.MaxFileMB * 1MB)) { $found.Add(('{0} : {1:N1} MB (limit {2} MB)' -f $path, ($len / 1MB), $g.MaxFileMB)) }
+        [pscustomobject]@{ Path = (_GxDecodeGitPath $Matches.path); Mode = $Matches.mode; Blob = $Matches.blob }
+    }
+}
+
+function _GxGuardBlobSizes {
+    param([string[]]$Blobs)
+    $sizes = @{}
+    if ($Blobs.Count) {
+        $result = _GxGit @('cat-file', '--batch-check=%(objectname) %(objectsize)') -InputLines $Blobs
+        if (-not $result.Ok) { throw 'Git could not size the changed objects.' }
+        foreach ($line in $result.Lines) {
+            if ($line -cnotmatch '^(?<blob>[a-f0-9]+) (?<size>[0-9]+)$') { throw 'A changed Git object could not be sized.' }
+            $sizes[$Matches.blob] = [long]$Matches.size
         }
     }
+    return $sizes
+}
 
-    $d = _GxGit (@('diff', '-U0', '--no-color', '--no-ext-diff') + $Spec)
-    $cur = ''
-    $seen = @{}
-    foreach ($l in $d.Lines) {
-        if ($l.StartsWith('+++ ')) { $cur = ($l.Substring(4) -replace '^b/', ''); continue }
-        if (-not $l.StartsWith('+')) { continue }
-        if ($cur -and (& $isAllowed $cur)) { continue }
-        foreach ($rule in $g.ContentPatterns) {
-            $k = "$cur|$($rule.Name)"
-            if (-not $seen.ContainsKey($k) -and $l -match $rule.Re) { $seen[$k] = 1; $found.Add("$cur : $($rule.Name) in added lines") }
+function _GxGuardCheckFiles {
+    param([string[]]$Spec, [string]$Root, [System.Collections.Generic.List[string]]$Findings)
+    $guard = $script:GxConfig.Guard
+    $files = @(_GxGuardFileRecords $Spec | Where-Object { -not (_GxGuardAllowsPath $_.Path $guard.AllowPaths) })
+    $blobs = @($files | Where-Object { $_.Mode -ne '160000' -and $_.Blob -notmatch '^0+$' } |
+        Select-Object -ExpandProperty Blob -Unique)
+    $sizes = _GxGuardBlobSizes $blobs
+    foreach ($file in $files) {
+        $path = $file.Path
+        foreach ($rule in $guard.NamePatterns) {
+            if ($path -match $rule.Re) { $Findings.Add("$path : $($rule.Why)"); break }
         }
-        foreach ($s in $script:GxSecrets) {
-            if ($s -and $s.Length -ge 8 -and $l.Contains($s)) {
-                $k = "$cur|own"
-                if (-not $seen.ContainsKey($k)) { $seen[$k] = 1; $found.Add("$cur : contains the value of one of your token env vars") }
+        if ($file.Mode -eq '160000') { continue } # Gitlinks reference another repository's commit.
+        if ($file.Blob -match '^0+$') {
+            # A tracked worktree change has no object ID until Git adds it to the index.
+            $worktreeFile = [System.IO.FileInfo]::new([System.IO.Path]::Combine($Root, $path))
+            if (-not $worktreeFile.Exists) { throw 'A changed worktree file could not be read.' }
+            $length = $worktreeFile.Length
+        } else {
+            if (-not $sizes.ContainsKey($file.Blob)) { throw 'Git did not report the size of a changed object.' }
+            $length = $sizes[$file.Blob]
+        }
+        if ($length -gt ($guard.MaxFileMB * 1MB)) {
+            $Findings.Add(('{0} : {1:N1} MB (limit {2} MB)' -f $path, ($length / 1MB), $guard.MaxFileMB))
+        }
+    }
+}
+
+function _GxGuardCheckContent {
+    param([string[]]$Spec, [System.Collections.Generic.List[string]]$Findings)
+    $guard = $script:GxConfig.Guard
+    $path = ''
+    $inHunk = $false
+    $scanFile = $false
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in (_GxGuardDiff $Spec @('-U0', '--src-prefix=a/', '--dst-prefix=b/'))) {
+        if ($line.StartsWith('diff --git ')) {
+            $inHunk = $false
+            $scanFile = $false
+            continue
+        }
+        if (-not $inHunk -and $line.StartsWith('+++ ')) {
+            $path = (_GxDecodeGitPath $line.Substring(4).TrimEnd("`t")) -creplace '^b/', ''
+            $scanFile = $path -ne '/dev/null' -and -not (_GxGuardAllowsPath $path $guard.AllowPaths)
+            continue
+        }
+        if ($line.StartsWith('@@ ')) { $inHunk = $true; continue }
+        if (-not ($inHunk -and $scanFile -and $line.StartsWith('+'))) { continue }
+        $added = $line.Substring(1)
+        foreach ($rule in $guard.ContentPatterns) {
+            if ($added -match $rule.Re -and $seen.Add("$path|$($rule.Name)")) {
+                $Findings.Add("$path : $($rule.Name) in added lines")
+            }
+        }
+        foreach ($secret in $script:GxSecrets) {
+            if ($secret -and $secret.Length -ge 8 -and $added.Contains($secret) -and $seen.Add("$path|own")) {
+                $Findings.Add("$path : contains the value of one of your token env vars")
             }
         }
     }
-    return $found
 }
 
-function _GxStage {
-    # Shared by standalone staging and the commit shortcuts. Paths stay argv data.
-    param([string[]]$Paths = @(), [switch]$All, [switch]$Tracked)
-    $arguments = if ($All) { @('add', '-A') }
-                 elseif ($Paths.Count) { @('add', '--') + $Paths }
-                 elseif ($Tracked) { @('add', '-u') }
-                 else { _GxRow 'fail' 'add' 'no staging selection supplied'; return $false }
-    $result = _GxGit $arguments -Mutating
-    if (-not $result.Ok) { _GxRow 'fail' 'add' $result.Text; return $false }
-    if (-not $script:GxDry) { _GxRow 'ok' 'staged' ('git ' + ($arguments -join ' ')) }
+function _GxScanChanges {
+    param([string[]]$Spec)
+    $root = _GxInRepo
+    if (-not $root) { throw 'Git could not locate the worktree.' }
+    $findings = [System.Collections.Generic.List[string]]::new()
+    _GxGuardCheckFiles $Spec $root $findings
+    _GxGuardCheckContent $Spec $findings
+    return $findings
+}
+
+function _GxCommitGuard {
+    param([string[]]$Spec, [switch]$Skip, [switch]$StagingPreview)
+    if ($Skip -or -not $script:GxConfig.Guard.Enabled) {
+        if ($Skip) { _GxRow 'warn' 'guard' 'skipped (-NoGuard)' }
+        return $true
+    }
+    if ($StagingPreview) {
+        _GxRow 'info' 'guard' 'skipped in dry run (nothing is staged yet)'
+        return $true
+    }
+
+    $helpers = _GxGit @('config', '--local', '--get-regexp', '^credential\..*\.helper$')
+    foreach ($match in [regex]::Matches($helpers.Text, '(?:gx-token-var=|password=\$)([A-Za-z_][A-Za-z0-9_]*)')) {
+        $value = [Environment]::GetEnvironmentVariable($match.Groups[1].Value)
+        if ($value) { $script:GxSecrets += $value }
+    }
+    try {
+        $findings = @(_GxScanChanges $Spec | ForEach-Object { _GxMask $_ })
+    } catch {
+        _GxRow 'fail' 'guard' "could not verify the proposed commit: $($_.Exception.Message)"
+        return $false
+    }
+    if ($findings.Count) {
+        $script:GxData['guard'] = $findings
+        _GxRow 'fail' 'guard' "$($findings.Count) risky item(s) in this commit - nothing committed"
+        foreach ($finding in ($findings | Select-Object -First 20)) { _GxLine $finding }
+        _GxLine 'unstage/remove them (or add to .gitignore), or override once with -NoGuard'
+        return $false
+    }
+    _GxRow 'ok' 'guard' 'no secrets or oversized files in the changes'
     return $true
-}
-
-function _GxAdd {
-    param([hashtable]$o)
-    _GxHeader 'add' (_GxCurrentBranch)
-    if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
-    $paths = @($o.Paths | Where-Object { $_ -and $_.Trim() })
-    if (($o.All -and $o.Tracked) -or ($paths.Count -and ($o.All -or $o.Tracked))) {
-        _GxRow 'fail' 'add' 'choose paths, -All/-AddAll, or -Tracked; these selections cannot be combined'
-        return
-    }
-    if (-not ($paths.Count -or $o.All -or $o.Tracked)) {
-        _GxRow 'fail' 'add' 'choose files: gx add <paths>, gx add -Add <paths>, or gx add -All'
-        return
-    }
-    if (_GxStage -Paths $paths -All:$o.All -Tracked:$o.Tracked) {
-        $script:GxData['add'] = @{ Paths = @($paths | ForEach-Object { _GxMask $_ }); All = $o.All; Tracked = $o.Tracked }
-    }
 }
 
 function _GxCommit {
@@ -2572,7 +2764,7 @@ function _GxCommit {
     $tracked = $o.Tracked -and -not ($o.AddAll -or $addPaths.Count)
     $spec = if ($tracked -and (_GxRefExists 'HEAD')) { @('HEAD') } else { @('--cached') }
     if ($o.AddAll -or $addPaths.Count) {
-        if (-not (_GxStage -Paths $addPaths -All:$o.AddAll)) { return }
+        if (-not (_GxStagePaths -Paths $addPaths -All:$o.AddAll)) { return }
     }
     $dryStage = $script:GxDry -and ($o.AddAll -or $addPaths.Count)
     if (-not ($o.Amend -or $dryStage)) {
@@ -2609,27 +2801,7 @@ function _GxCommit {
         if ($sh.Ok -and $sh.Text.Trim()) { _GxLine $sh.Text.Trim() }
     }
 
-    # ---- guard: secrets / large files ---------------------------------------------
-    if ($o.NoGuard -or -not $script:GxConfig.Guard.Enabled) {
-        if ($o.NoGuard) { _GxRow 'warn' 'guard' 'skipped (-NoGuard)' }
-    } elseif ($dryStage) {
-        _GxRow 'info' 'guard' 'skipped in dry run (nothing is staged yet)'
-    } else {
-        $hv = _GxGit @('config', '--local', '--get-regexp', '^credential\..*\.helper$')
-        foreach ($m in [regex]::Matches($hv.Text, '(?:gx-token-var=|password=\$)([A-Za-z_][A-Za-z0-9_]*)')) {
-            $val = [Environment]::GetEnvironmentVariable($m.Groups[1].Value)
-            if ($val) { $script:GxSecrets += $val }
-        }
-        $bad = @(_GxScanChanges $spec)
-        if ($bad.Count) {
-            $script:GxData['guard'] = @($bad)
-            _GxRow 'fail' 'guard' "$($bad.Count) risky item(s) in this commit - nothing committed"
-            foreach ($b in ($bad | Select-Object -First 20)) { _GxLine $b }
-            _GxLine 'unstage/remove them (or add to .gitignore), or override once with -NoGuard'
-            return
-        }
-        _GxRow 'ok' 'guard' 'no secrets or oversized files in the changes'
-    }
+    if (-not (_GxCommitGuard $spec -Skip:$o.NoGuard -StagingPreview:$dryStage)) { return }
 
     # ---- commit -------------------------------------------------------------------
     $ca = @('commit')
@@ -2662,10 +2834,9 @@ function _GxCommit {
         [void](_GxDoPush $pa (_GxRemoteCtx 'origin'))
     }
 }
+#endregion
 
-# =====================================================================
-#  STATUS
-# =====================================================================
+#region Status
 function _GxWorkStatus {
     $r = _GxGit @('status', '--porcelain=v2', '--branch')
     $w = @{ Head = $null; Upstream = $null; Ahead = 0; Behind = 0; Staged = 0; Modified = 0; Untracked = 0; Unmerged = 0 }
@@ -2787,7 +2958,7 @@ function _GxStatus {
         $lastParts = $lg.Text -split ([char]0x1f), 3
         $lastTxt = $lastParts -join ' '
         $lastDisplay = if ($lastParts.Count -eq 3) {
-            (_GxC $script:GxConfig.Palette.hash $lastParts[0]) + ' ' + $lastParts[1] + ' ' + (_GxC $script:GxConfig.Palette.dim $lastParts[2])
+            (_GxC $script:GxConfig.Palette.hash $lastParts[0]) + ' ' + (_GxC $script:GxConfig.Palette.subject $lastParts[1]) + ' ' + (_GxC $script:GxConfig.Palette.date $lastParts[2])
         } else { $lastTxt }
         _GxRow 'info' 'last commit' $lastTxt -DisplayValue $lastDisplay
     }
@@ -2799,14 +2970,32 @@ function _GxStatus {
         State = $state; Stash = $stashN; Clean = (-not $parts.Count); LastCommit = $lastTxt
     }
 }
+#endregion
 
-# =====================================================================
-#  PUSH
-# =====================================================================
+#region Push
 function _GxPushCore {
     param([hashtable]$o)
     $remote = _GxFirst $o.Remote 'origin'
     if (-not (_GxRemoteUrl $remote)) { _GxRow 'fail' 'push' "no '$remote' remote  (gx setup)"; return $false }
+    if ($o.TagsOnly) {
+        if ($o.Mr -or $o.Open) { _GxRow 'fail' 'push' '-TagsOnly cannot be combined with branch merge-request options -Mr or -Open'; return $false }
+        $ctx = _GxRemoteCtx $remote
+        if ($o.CiSkip -and $ctx.Type -ne 'gitlab') { _GxRow 'fail' 'push' '-CiSkip uses GitLab push options; this remote is not GitLab'; return $false }
+        $tags = _GxGit @('for-each-ref', '--format=%(refname)', 'refs/tags/')
+        if (-not $tags.Ok) { _GxRow 'fail' 'push' $tags.Text; return $false }
+        $tagCount = @($tags.Lines | Where-Object { $_.Trim() }).Count
+        if (-not $tagCount) { _GxRow 'info' 'tags' 'no local tags to push'; return $true }
+        _GxRow 'info' 'tags' "$tagCount local tag(s) -> $remote; remote-only tags are preserved"
+        $pa = @()
+        if ($o.Force) {
+            $pa += '--force'
+            _GxRow 'warn' 'force' 'replacing remote tags with local tag objects; branch refs are excluded'
+        }
+        if ($o.CiSkip) { $pa += @('-o', 'ci.skip') }
+        # An explicit tag refspec excludes branches even when remote.push is configured.
+        $pa += @($remote, 'refs/tags/*:refs/tags/*')
+        return (_GxDoPush $pa $ctx)
+    }
     $br = _GxCurrentBranch
     if (-not $br) { _GxRow 'fail' 'push' 'detached HEAD - nothing to push'; return $false }
     if (-not (_GxRefExists 'HEAD')) { _GxRow 'warn' 'push' 'no commits yet - nothing to push (gx commit first)'; $script:GxOk = $false; return $false }
@@ -2814,15 +3003,20 @@ function _GxPushCore {
     $ctx = _GxRemoteCtx $remote
     $up  = _GxGit @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
 
-    if ($up.Ok) {
-        $pend = _GxGit @('log', '--pretty=format:%h %s', '@{u}..HEAD')
+    $previewRef = if ($o.RemoteBound) {
+        if (_GxRefExists "refs/remotes/$remote/$br") { "refs/remotes/$remote/$br" }
+    } elseif ($up.Ok) { '@{u}' }
+    if ($previewRef) {
+        $destination = if ($o.RemoteBound) { "$remote/$br" } else { $up.Lines[0] }
+        $pend = _GxGit @('log', '--pretty=format:%h %s', "$previewRef..HEAD")
         $lines = @($pend.Lines | Where-Object { $_.Trim() })
         if (-not $lines.Count -and -not $o.Tags -and -not $o.Force) {
-            _GxRow 'ok' 'push' "nothing to push - up to date with $($up.Lines[0])"
-            return $true
+            # Tracking refs can be stale, and push URLs/config can target another
+            # destination. Only the actual push can confirm the remote's state.
+            _GxRow 'info' 'push' "nothing to push relative to $destination; checking remote"
         }
         if ($lines.Count) {
-            _GxRow 'info' 'to push' "$($lines.Count) commit$(if ($lines.Count -ne 1) { 's' }) -> $($up.Lines[0])"
+            _GxRow 'info' 'to push' "$($lines.Count) commit$(if ($lines.Count -ne 1) { 's' }) -> $destination"
             foreach ($l in ($lines | Select-Object -First 5)) { _GxLine $l -Commit }
             if ($lines.Count -gt 5) { _GxLine "... and $($lines.Count - 5) more" }
         }
@@ -2862,10 +3056,9 @@ function _GxPush {
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     [void](_GxPushCore $o)
 }
+#endregion
 
-# =====================================================================
-#  PULL / SYNC
-# =====================================================================
+#region Pull and sync
 function _GxAbRow {
     $ab = _GxAheadBehind
     if (-not $ab) { _GxRow 'info' 'upstream' 'none configured'; return $null }
@@ -2888,6 +3081,7 @@ function _GxPullCore {
             # git exits 0 here, but the working tree now has conflict markers
             _GxRow 'warn' 'autostash' 'your local changes conflicted with the update - resolve the markers; the stash entry is kept (git stash drop when done)'
             $script:GxOk = $false
+            return $false
         }
         return $true
     }
@@ -2908,10 +3102,26 @@ function _GxPullCore {
     return $false
 }
 
+function _GxUpdateReady {
+    param([hashtable]$o)
+    if ($o.Rebase -and $o.Merge) {
+        _GxRow 'fail' 'update' '-Rebase and -Merge are mutually exclusive'
+        return $false
+    }
+    $state = _GxRepoState
+    if ($state) {
+        _GxRow 'fail' 'update' "$state - finish or abort it before pulling or syncing"
+        if ($state -eq 'rebase in progress') { _GxLine 'resolve and stage conflicts, then gx rebase -Continue; or gx rebase -Abort' }
+        return $false
+    }
+    return $true
+}
+
 function _GxPull {
     param([hashtable]$o)
     _GxHeader 'pull' (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    if (-not (_GxUpdateReady $o)) { return }
     $up = _GxGit @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
     if (-not $up.Ok) { _GxRow 'fail' 'pull' 'no upstream for this branch (gx push sets it)'; return }
     _GxRow 'info' 'upstream' $up.Lines[0]
@@ -2922,6 +3132,7 @@ function _GxSync {
     param([hashtable]$o)
     _GxHeader 'sync' (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    if (-not (_GxUpdateReady $o)) { return }
     $remote = _GxFirst $o.Remote 'origin'
     if (-not (_GxRemoteUrl $remote)) { _GxRow 'fail' 'sync' "no '$remote' remote  (gx setup)"; return }
 
@@ -2941,22 +3152,22 @@ function _GxSync {
     $ab = _GxAbRow
     if ($ab -and $ab.Behind -gt 0) {
         if ($ab.Ahead -eq 0 -or $o.Rebase -or $o.Merge) {
-            if (_GxPullCore $o) { $ab = _GxAbRow }
+            if (-not (_GxPullCore $o)) { return }
+            $ab = _GxAbRow
         } else {
             _GxRow 'warn' 'diverged' "ahead $($ab.Ahead) / behind $($ab.Behind): re-run with -Rebase (linear) or -Merge"
             $script:GxOk = $false
         }
     }
-    if ($o.Push -and $ab -and $ab.Ahead -gt 0) { [void](_GxPushCore $o) }
+    if ($script:GxOk -and $o.Push -and $ab -and $ab.Ahead -gt 0) { [void](_GxPushCore $o) }
 
     $gone = _GxGit @('for-each-ref', '--format=%(refname:short)|%(upstream:track)', 'refs/heads')
     $goneN = @($gone.Lines | Where-Object { $_ -match '\|\[gone\]' }).Count
     if ($goneN) { _GxRow 'info' 'gone' "$goneN local branch(es) whose upstream was deleted  (gx branch -Clean)" }
 }
+#endregion
 
-# =====================================================================
-#  BRANCH / SWITCH / UNDO
-# =====================================================================
+#region Branch discovery and prompt eligibility
 function _GxCanPrompt {
     if ($script:GxNonInteractive -or $env:CI -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { return $false }
     return [Environment]::UserInteractive
@@ -2966,16 +3177,16 @@ function _GxSwitchChoices {
     param([string]$Remote = 'origin')
     $choices = [System.Collections.Generic.List[object]]::new()
     $localNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $format = '%(refname:short)|%(HEAD)|%(upstream:short)|%(committerdate:relative)|%(subject)'
+    $format = '%(refname:short)|%(HEAD)|%(upstream:short)|%(committerdate:relative)|%(objectname:short)|%(subject)'
 
     $locals = _GxGit @('for-each-ref', '--sort=-committerdate', "--format=$format", 'refs/heads')
     foreach ($line in $locals.Lines) {
         if (-not $line.Trim()) { continue }
-        $fields = $line -split '\|', 5
+        $fields = $line -split '\|', 6
         [void]$localNames.Add($fields[0])
         $choices.Add([pscustomobject]@{
             Target = $fields[0]; Scope = 'local'; Current = ($fields[1].Trim() -eq '*')
-            Upstream = $fields[2]; When = $fields[3]; Subject = $fields[4]
+            Upstream = $fields[2]; When = $fields[3]; Hash = $fields[4]; Subject = $fields[5]; Remote = $Remote
         })
     }
 
@@ -2983,101 +3194,251 @@ function _GxSwitchChoices {
         $remotes = _GxGit @('for-each-ref', '--sort=-committerdate', "--format=$format", "refs/remotes/$Remote")
         foreach ($line in $remotes.Lines) {
             if (-not $line.Trim()) { continue }
-            $fields = $line -split '\|', 5
+            $fields = $line -split '\|', 6
             if ($fields[0] -match '/HEAD$') { continue }
             $target = $fields[0] -replace ('^' + [regex]::Escape($Remote) + '/'), ''
             if ($localNames.Contains($target)) { continue }
             $choices.Add([pscustomobject]@{
                 Target = $target; Scope = 'remote'; Current = $false
-                Upstream = $fields[0]; When = $fields[3]; Subject = $fields[4]
+                Upstream = $fields[0]; When = $fields[3]; Hash = $fields[4]; Subject = $fields[5]; Remote = $Remote
             })
         }
     }
 
     return @($choices | Sort-Object @{ Expression = { if ($_.Current) { 0 } elseif ($_.Scope -eq 'local') { 1 } else { 2 } } }, Target)
 }
+#endregion
 
-function _GxReadPickerKey {
-    return [Console]::ReadKey($true)
-}
+#region Interactive menu rendering and input
+# Embedded adaptation of the supplied Rivet smenu.ps1: resize-aware frames,
+# remembered display mode, description cards and paging. Uses GX's palette and
+# ANSI width helpers; no external smenu module or command evaluation is needed.
+$script:GxMenuState = @{ Mode = 'Card'; Last = @{} }
 
-function _GxRenderBranchPicker {
-    param([object[]]$Choices, [string]$Filter, [int]$Selected, [int]$PreviousRows = 0)
-    $width = _GxTerminalWidth
+function _GxMenuSize {
+    $width = try { [Console]::WindowWidth } catch { 80 }
     $height = try { [Console]::WindowHeight } catch { 24 }
-    $pageSize = [Math]::Max(3, [Math]::Min(10, $height - 5))
-    $start = if ($Selected -ge $pageSize) { $Selected - $pageSize + 1 } else { 0 }
-    $end = [Math]::Min($Choices.Count, $start + $pageSize)
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $filterText = if ($Filter) { $Filter } else { '(type to filter)' }
-    $lines.Add((_GxClipText " gx switch  filter: $filterText" $width))
-    $lines.Add((_GxClipText ' Up/Down select  Enter switch  Esc cancel  Backspace edit' $width))
-    if (-not $Choices.Count) {
-        $lines.Add(' no matching branches')
-    } else {
-        for ($index = $start; $index -lt $end; $index++) {
-            $choice = $Choices[$index]
-            $pointer = if ($index -eq $Selected) { '>' } else { ' ' }
-            $current = if ($choice.Current) { '*' } else { ' ' }
-            $raw = '{0} {1} [{2,-6}] {3}  {4}' -f $pointer, $current, $choice.Scope, $choice.Target, $choice.Subject
-            $raw = _GxClipText $raw $width
-            $line = if ($index -eq $Selected) { _GxC $script:GxConfig.Palette.ok $raw } elseif ($choice.Current) { _GxC $script:GxConfig.Palette.label $raw } else { $raw }
-            $lines.Add($line)
-        }
-    }
-
-    if ($null -eq $script:GxPickerTop) { $script:GxPickerTop = [Console]::CursorTop }
-    [Console]::SetCursorPosition(0, $script:GxPickerTop)
-    $rowsToWrite = [Math]::Max($PreviousRows, $lines.Count)
-    for ($index = 0; $index -lt $rowsToWrite; $index++) {
-        $line = if ($index -lt $lines.Count) { $lines[$index] } else { '' }
-        [Console]::Write("$([char]27)[2K" + $line + [Environment]::NewLine)
-    }
-    return $lines.Count
+    return @{ Width = [Math]::Max(1, $width); Height = [Math]::Max(1, $height) }
 }
 
-function _GxClearBranchPicker {
-    param([int]$Rows)
-    if ($null -eq $script:GxPickerTop) { return }
-    [Console]::SetCursorPosition(0, $script:GxPickerTop)
-    for ($index = 0; $index -lt $Rows; $index++) { [Console]::Write("$([char]27)[2K" + [Environment]::NewLine) }
-    [Console]::SetCursorPosition(0, $script:GxPickerTop)
-    $script:GxPickerTop = $null
+function _GxMenuLayout {
+    param([int]$Width, [int]$Height, [int]$Count)
+    $frameWidth = [Math]::Max(4, [Math]::Min(132, $Width - 1))
+    return @{ Width = $frameWidth; Inner = $frameWidth - 2
+        Rows = [Math]::Max(1, [Math]::Min(12, [Math]::Min([Math]::Max(3, $Count), $Height - 8))) }
+}
+
+function _GxMenuText {
+    param([string]$Text)
+    return (_GxMask ($Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', '' -replace '[\x00-\x1f\x7f]', ' '))
+}
+
+function _GxMenuStyle {
+    param([string]$Text, [string]$Role)
+    if (-not $script:GxColorOn -or -not $Text) { return $Text }
+    $style = $script:GxConfig.Palette.Menu[$Role]
+    $codes = "38;5;$($style.Color)"
+    if ($style.Bold) { $codes += ';1' }
+    if ($style.Italic) { $codes += ';3' }
+    return "$([char]27)[$($codes)m$Text$([char]27)[0m"
+}
+
+function _GxMenuCell {
+    # Measure and clip plain content first; styles never participate in layout.
+    param([string]$Text, [int]$Width, [string]$Role = 'description', [string]$Hash)
+    $plain = _GxMenuText $Text
+    $cell = Pad-AnsiString $plain $Width -Truncate -TruncateSuffix '~'
+    if ($Hash -and $plain.StartsWith($Hash, [StringComparison]::Ordinal)) {
+        $length = [Math]::Min($Hash.Length, $cell.Length)
+        return (_GxMenuStyle $cell.Substring(0, $length) 'hash') + (_GxMenuStyle $cell.Substring($length) $Role)
+    }
+    return (_GxMenuStyle $cell $Role)
+}
+
+function _GxMenuFrame {
+    param([object[]]$Items, [string]$Title, [hashtable]$State, [hashtable]$Size)
+    $layout = _GxMenuLayout $Size.Width $Size.Height $Items.Count
+    $inner = $layout.Inner
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $rule = '+' + ('-' * $inner) + '+'
+    $border = _GxMenuStyle '|' 'border'
+    $lines.Add((_GxMenuStyle $rule 'border'))
+    $position = if ($Items.Count) { "$($State.Index + 1)/$($Items.Count)" } else { '0/0' }
+    $titleLine = " gx $Title [$($State.Mode)] $position  /$($State.Filter)"
+    $lines.Add($border + (_GxMenuCell $titleLine $inner 'title') + $border)
+    $hint = ' Up/Down Enter select Esc cancel / filter Tab mode PgUp/PgDn page'
+    $lines.Add($border + (_GxMenuCell $hint $inner 'controls') + $border)
+    $lines.Add((_GxMenuStyle $rule 'border'))
+    $start = [Math]::Max(0, [Math]::Min($State.Index - $layout.Rows + 1, [Math]::Max(0, $Items.Count - $layout.Rows)))
+    $selected = if ($Items.Count) { $Items[$State.Index] } else { $null }
+    $description = if ($selected) { _GxMenuText $selected.Description } else { 'No matching choices. Backspace edits the filter; Esc cancels.' }
+    $wide = $inner -ge 64 -and $State.Mode -ne 'Minimal'
+    $leftWidth = if ($wide) { [int][Math]::Floor(($inner - 3) * 0.48) } else { $inner }
+    $rightWidth = $inner - $leftWidth - 3
+    $detailLines = [System.Collections.Generic.List[string]]::new()
+    if ($wide -or $State.Mode -eq 'Pager') {
+        $wrapWidth = if ($wide) { $rightWidth } else { $inner }
+        $remaining = $description
+        while ($remaining.Length -gt $wrapWidth) {
+            $cut = $remaining.LastIndexOf(' ', $wrapWidth)
+            if ($cut -lt 1) { $cut = $wrapWidth }
+            $detailLines.Add($remaining.Substring(0, $cut))
+            $remaining = $remaining.Substring($cut).TrimStart()
+        }
+        $detailLines.Add($remaining)
+        $State.Offset = [Math]::Min($State.Offset, [Math]::Max(0, $detailLines.Count - $layout.Rows))
+    }
+    for ($row = 0; $row -lt $layout.Rows; $row++) {
+        $index = $start + $row
+        $item = if ($index -lt $Items.Count) { $Items[$index] } else { $null }
+        $label = if ($item) { $(if ($index -eq $State.Index) { '> ' } else { '  ' }) + (_GxMenuText $item.Label) }
+                 elseif ($row -eq 0 -and -not $Items.Count) { '  (no matches)' } else { '' }
+        $role = if ($item -and $index -eq $State.Index) { 'selected' } else { 'label' }
+        $left = _GxMenuCell $label $leftWidth $role
+        if ($wide) {
+            $detailIndex = $row + $(if ($State.Mode -eq 'Pager') { $State.Offset } else { 0 })
+            $detail = if ($State.Mode -eq 'Inline') { if ($item) { _GxMenuText $item.Description } else { '' } }
+                      elseif ($detailIndex -lt $detailLines.Count) { $detailLines[$detailIndex] } else { '' }
+            $detailItem = if ($State.Mode -eq 'Inline') { $item } else { $selected }
+            $detailHash = if ($detailItem -and $detailItem.PSObject.Properties['Hash']) { $detailItem.Hash } else { '' }
+            $left += (_GxMenuStyle ' | ' 'border') + (_GxMenuCell $detail $rightWidth -Hash $detailHash)
+        } elseif ($State.Mode -eq 'Pager') {
+            $detailIndex = $row + $State.Offset
+            $detail = if ($detailIndex -lt $detailLines.Count) { $detailLines[$detailIndex] } else { '' }
+            $detailHash = if ($selected -and $selected.PSObject.Properties['Hash']) { $selected.Hash } else { '' }
+            $left = _GxMenuCell $detail $inner -Hash $detailHash
+        }
+        $lines.Add($border + $left + $border)
+    }
+    $lines.Add((_GxMenuStyle $rule 'border'))
+    $detailHash = if ($selected -and $selected.PSObject.Properties['Hash']) { $selected.Hash } else { '' }
+    $lines.Add($border + (_GxMenuCell $description $inner -Hash $detailHash) + $border)
+    $lines.Add((_GxMenuStyle $rule 'border'))
+    return ($lines -join "`r`n")
+}
+
+function _GxMenuWrite {
+    param([string]$Frame)
+    [Console]::Write("$([char]27)[H$([char]27)[2J" + $Frame)
+}
+
+function _GxMenuKeyAvailable { return [Console]::KeyAvailable }
+function _GxReadPickerKey { return [Console]::ReadKey($true) }
+function _GxMenuEnter {
+    $script:GxMenuCursorVisible = try { [Console]::CursorVisible } catch { $true }
+    [Console]::Write("$([char]27)[?1049h$([char]27)[?25l")
+}
+function _GxMenuLeave {
+    $cursor = if ($script:GxMenuCursorVisible) { 'h' } else { 'l' }
+    [Console]::Write("$([char]27)[0m$([char]27)[?25$cursor$([char]27)[?1049l")
+}
+
+function _GxShowMenu {
+    param([object[]]$Items, [string]$Title, [string]$Filter = '')
+    if (-not (_GxCanPrompt)) { throw 'Selection requires an interactive terminal.' }
+    if (-not $Items.Count) { return $null }
+    $state = @{ Index = 0; Offset = 0; Filter = $Filter; Mode = $script:GxMenuState.Mode }
+    $remembered = $script:GxMenuState.Last[$Title]
+    if (-not $Filter -and $remembered) {
+        for ($i = 0; $i -lt $Items.Count; $i++) { if ($Items[$i].Label -eq $remembered) { $state.Index = $i; break } }
+    }
+    $lastSize = ''; $redraw = $true
+    $modes = @('Card', 'Inline', 'Minimal', 'Pager')
+    try {
+        _GxMenuEnter
+        while ($true) {
+            $literal = [System.Management.Automation.WildcardPattern]::Escape($state.Filter)
+            $visible = if ($state.Filter) { @($Items | Where-Object { $_.Label -like "*$literal*" -or $_.Description -like "*$literal*" }) } else { @($Items) }
+            $state.Index = [Math]::Max(0, [Math]::Min($state.Index, $visible.Count - 1))
+            $size = _GxMenuSize
+            $sizeKey = "$($size.Width)x$($size.Height)"
+            if ($redraw -or $sizeKey -ne $lastSize) {
+                if ($size.Width -lt 24 -or $size.Height -lt 10) {
+                    _GxMenuWrite (_GxClipText 'Resize terminal to at least 24 columns and 10 rows. Esc cancels.' ([Math]::Max(1, $size.Width - 1)))
+                } else { _GxMenuWrite (_GxMenuFrame $visible $Title $state $size) }
+                $lastSize = $sizeKey; $redraw = $false
+            }
+            if (-not (_GxMenuKeyAvailable)) { [System.Threading.Thread]::Sleep(20); continue }
+            $key = _GxReadPickerKey
+            $page = (_GxMenuLayout $size.Width $size.Height $visible.Count).Rows
+            switch ([string]$key.Key) {
+                'UpArrow' { if ($visible.Count) { $state.Index = ($state.Index - 1 + $visible.Count) % $visible.Count }; $state.Offset = 0 }
+                'DownArrow' { if ($visible.Count) { $state.Index = ($state.Index + 1) % $visible.Count }; $state.Offset = 0 }
+                'PageUp' { if ($state.Mode -eq 'Pager') { $state.Offset = [Math]::Max(0, $state.Offset - $page) } else { $state.Index = [Math]::Max(0, $state.Index - $page) } }
+                'PageDown' {
+                    if ($state.Mode -eq 'Pager') {
+                        $state.Offset += $page
+                    } else { $state.Index = [Math]::Min([Math]::Max(0, $visible.Count - 1), $state.Index + $page) }
+                }
+                'Home' { $state.Index = 0; $state.Offset = 0 }
+                'End' { $state.Index = [Math]::Max(0, $visible.Count - 1); $state.Offset = 0 }
+                'Tab' {
+                    $step = if ($key.Modifiers -band [ConsoleModifiers]::Shift) { -1 } else { 1 }
+                    $state.Mode = $modes[([Array]::IndexOf($modes, $state.Mode) + $step + $modes.Count) % $modes.Count]
+                    $state.Offset = 0
+                }
+                'Enter' {
+                    if ($visible.Count -and $size.Width -ge 24 -and $size.Height -ge 10) {
+                        $script:GxMenuState.Last[$Title] = $visible[$state.Index].Label
+                        return $visible[$state.Index].Value
+                    }
+                }
+                'Escape' { return $null }
+                'Backspace' { if ($state.Filter.Length) { $state.Filter = $state.Filter.Substring(0, $state.Filter.Length - 1) }; $state.Index = 0; $state.Offset = 0 }
+                default {
+                    if ($key.KeyChar -eq '/' -and -not $state.Filter) { continue }
+                    if (-not [char]::IsControl($key.KeyChar)) { $state.Filter += $key.KeyChar; $state.Index = 0; $state.Offset = 0 }
+                }
+            }
+            $redraw = $true
+        }
+    } finally {
+        $script:GxMenuState.Mode = $state.Mode
+        _GxMenuLeave
+    }
 }
 
 function _GxSelectBranch {
-    param([object[]]$Choices)
-    $filter = ''
-    $selected = 0
-    $renderedRows = 0
-    $cursorVisible = $true
-    try { $cursorVisible = [Console]::CursorVisible } catch {}
-    $script:GxPickerTop = $null
-    try {
-        try { [Console]::CursorVisible = $false } catch {}
-        while ($true) {
-            $escaped = [System.Management.Automation.WildcardPattern]::Escape($filter)
-            $filtered = if ($filter) { @($Choices | Where-Object { $_.Target -like "*$escaped*" -or $_.Subject -like "*$escaped*" }) } else { @($Choices) }
-            if ($selected -ge $filtered.Count) { $selected = [Math]::Max(0, $filtered.Count - 1) }
-            $renderedRows = _GxRenderBranchPicker -Choices $filtered -Filter $filter -Selected $selected -PreviousRows $renderedRows
-            $key = _GxReadPickerKey
-            switch ([string]$key.Key) {
-                'UpArrow'   { if ($filtered.Count) { $selected = ($selected - 1 + $filtered.Count) % $filtered.Count } }
-                'DownArrow' { if ($filtered.Count) { $selected = ($selected + 1) % $filtered.Count } }
-                'Enter'     { if ($filtered.Count) { return $filtered[$selected].Target } }
-                'Escape'    { return $null }
-                'Backspace' { if ($filter.Length) { $filter = $filter.Substring(0, $filter.Length - 1); $selected = 0 } }
-                default {
-                    if (-not [char]::IsControl($key.KeyChar)) { $filter += $key.KeyChar; $selected = 0 }
-                }
-            }
-        }
-    } finally {
-        _GxClearBranchPicker $renderedRows
-        try { [Console]::CursorVisible = $cursorVisible } catch {}
-    }
+    param([object[]]$Choices, [string]$Filter = '', [string]$Title = 'switch', [switch]$PassChoice)
+    $items = @($Choices | ForEach-Object {
+        [pscustomobject]@{ Label = "$(if ($_.Current) { '* ' })$(if ($_.Scope -eq 'remote') { $_.Upstream } else { $_.Target }) [$($_.Scope)]"
+            Description = "$($_.Hash)  $($_.Subject)  $($_.When)  upstream: $($_.Upstream)".TrimStart(); Hash = $_.Hash; Value = $_ }
+    })
+    $selected = _GxShowMenu $items $Title $Filter
+    if ($selected) { if ($PassChoice) { return $selected } else { return $selected.Target } }
 }
 
+function _GxLiveSelection {
+    param([string]$Mode, [string]$Filter)
+    $items = [System.Collections.Generic.List[object]]::new()
+    switch ($Mode) {
+        { $_ -in 'Log', 'Diff' } {
+            $refs = _GxGit @('for-each-ref', '--sort=-committerdate', '--format=%(refname)|%(refname:short)|%(objectname:short)|%(subject)', 'refs/heads/', 'refs/remotes/', 'refs/tags/')
+            foreach ($line in $refs.Lines) {
+                $fields = $line -split '\|', 4
+                if ($fields.Count -lt 4 -or $fields[0] -match '/HEAD$') { continue }
+                $items.Add([pscustomobject]@{ Label = $fields[1]; Description = "$($fields[2])  $($fields[3])  $($fields[0])"; Hash = $fields[2]; Value = $fields[0] })
+            }
+        }
+        'Ignore' {
+            $templates = _GxIgnoreTemplates
+            foreach ($key in ($templates.Keys | Sort-Object)) {
+                $items.Add([pscustomobject]@{ Label = $key; Description = ($templates[$key] -join ', '); Value = $key })
+            }
+        }
+        'Open' {
+            $descriptions = [ordered]@{ repo = 'Repository home'; mr = 'Merge or pull requests'; new = 'Create a merge or pull request'
+                issues = 'Repository issues'; ci = 'CI jobs and workflows'; branch = 'Current branch'; commit = 'Current commit'
+                tags = 'Repository tags'; releases = 'Published releases' }
+            foreach ($key in $descriptions.Keys) { $items.Add([pscustomobject]@{ Label = $key; Description = $descriptions[$key]; Value = $key }) }
+        }
+    }
+    if (-not $items.Count) { return $null }
+    return (_GxShowMenu -Items $items.ToArray() -Title $Mode.ToLower() -Filter $Filter)
+}
+#endregion
+
+#region Branch listing, cleanup and switching
 function _GxBranch {
     param([hashtable]$o)
     _GxHeader 'branch' (_GxCurrentBranch)
@@ -3090,7 +3451,7 @@ function _GxBranch {
     if ($o.Delete) {
         if ($protected -contains $o.Delete) { _GxRow 'fail' 'delete' "refusing to delete '$($o.Delete)' (current or default branch)"; return }
         $flag = if ($o.Force) { '-D' } else { '-d' }
-        $r = _GxGit @('branch', $flag, $o.Delete) -Mutating
+        $r = _GxGit @('branch', $flag, '--', $o.Delete) -Mutating
         if ($r.Ok) { _GxRow $(if ($script:GxDry) { 'info' } else { 'ok' }) $(if ($script:GxDry) { 'would delete' } else { 'deleted' }) $o.Delete }
         else {
             _GxRow 'fail' 'delete' (($r.Lines | Where-Object { $_.Trim() } | Select-Object -First 1))
@@ -3177,6 +3538,18 @@ function _GxBranch {
         _GxOut ('  ' + $line.TrimEnd())
     }
     $script:GxData['branches'] = $rows.ToArray()
+    if ($o.Live) {
+        $remote = _GxFirst $o.Remote 'origin'
+        $choices = @(_GxSwitchChoices $remote | Where-Object { $o.All -or $_.Scope -eq 'local' })
+        if ($o.All -and -not $o.Remote) {
+            foreach ($other in (_GxGit @('remote')).Lines) {
+                if ($other -ne $remote) { $choices += @(_GxSwitchChoices $other | Where-Object Scope -eq 'remote') }
+            }
+        }
+        $selected = _GxSelectBranch -Choices $choices -Filter $o.Filter -Title 'branch' -PassChoice
+        if ($selected) { _GxSwitch @{ Name = $selected.Target; Remote = $selected.Remote } }
+        else { $script:GxData['selection'] = @{ Cancelled = $true }; _GxRow 'info' 'branch' 'cancelled' }
+    }
 }
 
 function _GxSwitch {
@@ -3184,11 +3557,11 @@ function _GxSwitch {
     _GxHeader 'switch' (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     $t = $o.Name
-    if (-not $t) {
+    if (-not $t -or $o.Live) {
         if (-not (_GxCanPrompt)) { _GxRow 'fail' 'branch' 'a branch is required outside an interactive terminal: gx switch <branch>'; return }
         $choices = @(_GxSwitchChoices (_GxFirst $o.Remote 'origin'))
         if (-not $choices.Count) { _GxRow 'fail' 'branch' 'no local or remote branches found'; return }
-        $t = _GxSelectBranch $choices
+        $t = _GxSelectBranch -Choices $choices -Filter $(if ($o.Live) { $t } else { '' })
         if (-not $t) {
             $script:GxData['switch'] = @{ Cancelled = $true }
             _GxRow 'info' 'switch' 'cancelled'
@@ -3201,11 +3574,14 @@ function _GxSwitch {
 
     $local  = _GxRefExists "refs/heads/$t"
     $remoteHas = _GxRefExists "refs/remotes/$remote/$t"
-    if ($local -or $remoteHas) {
-        $r = _GxGit @('switch', $t) -Mutating
-        $how = if ($local) { 'existing' } else { "tracking $remote/$t" }
+    if ($local) {
+        $r = _GxGit @('switch', '--', $t) -Mutating
+        $how = 'existing'
+    } elseif ($remoteHas) {
+        $r = _GxGit @('switch', '--track', '-c', $t, '--', "$remote/$t") -Mutating
+        $how = "tracking $remote/$t"
     } elseif ($o.Create) {
-        $a = @('switch', '-c', $t); if ($o.Base) { $a += $o.Base }
+        $a = @('switch', '-c', $t); if ($o.Base) { $a += @('--', $o.Base) }
         $r = _GxGit $a -Mutating
         $how = "new branch$(if ($o.Base) { " from $($o.Base)" })"
     } else {
@@ -3222,7 +3598,9 @@ function _GxSwitch {
         } else { _GxRow 'fail' 'switch' ($r.Text.Trim()) }
     }
 }
+#endregion
 
+#region Rebase and conflict recovery
 function _GxRebaseConflicts {
     $r = _GxGit @('diff', '--name-only', '--diff-filter=U')
     if (-not $r.Ok) { return @() }
@@ -3297,7 +3675,7 @@ function _GxRebase {
         if ($o.Interactive) { $args += '--interactive' }
         if ($o.Autostash)   { $args += '--autostash' }
         if ($o.UpdateRefs)  { $args += '--update-refs' }
-        $args += $base
+        $args += @('--', $base)
         _GxRow 'run' 'rebase' "$branch onto $base"
         if ($o.Interactive -and -not $script:GxDry) {
             _GxGitLive $args
@@ -3337,6 +3715,48 @@ function _GxRebase {
     } else {
         $message = if ($result.Text.Trim()) { ($result.Text.Trim() -split "`n" | Select-Object -Last 1) } else { "git rebase exited $($result.Code)" }
         _GxRow 'fail' 'rebase' $message
+    }
+}
+#endregion
+
+#region Index operations: add, stage and unstage
+function _GxLiteralPathspec {
+    param([string[]]$Paths)
+    foreach ($path in $Paths) {
+        # -- ends option parsing; Git still expands glob and magic pathspec syntax.
+        if ($path.StartsWith(':') -or $path.IndexOfAny([char[]]'*?[\') -ge 0) { ":(literal)$path" }
+        else { $path }
+    }
+}
+
+function _GxStagePaths {
+    # Shared by standalone staging and the commit shortcuts. Paths stay argv data.
+    param([string[]]$Paths = @(), [switch]$All, [switch]$Tracked)
+    $arguments = if ($All) { @('add', '-A') }
+                 elseif ($Paths.Count) { @('add', '--') + @(_GxLiteralPathspec $Paths) }
+                 elseif ($Tracked) { @('add', '-u') }
+                 else { _GxRow 'fail' 'add' 'no staging selection supplied'; return $false }
+    $result = _GxGit $arguments -Mutating
+    if (-not $result.Ok) { _GxRow 'fail' 'add' $result.Text; return $false }
+    if (-not $script:GxDry) { _GxRow 'ok' 'staged' ('git ' + ($arguments -join ' ')) }
+    return $true
+}
+
+function _GxAdd {
+    param([hashtable]$o)
+    _GxHeader 'add' (_GxCurrentBranch)
+    if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    $paths = @($o.Paths | Where-Object { $_ -and $_.Trim() })
+    if (($o.All -and $o.Tracked) -or ($paths.Count -and ($o.All -or $o.Tracked))) {
+        _GxRow 'fail' 'add' 'choose paths, -All/-AddAll, or -Tracked; these selections cannot be combined'
+        return
+    }
+    if (-not ($paths.Count -or $o.All -or $o.Tracked)) {
+        _GxRow 'fail' 'add' 'choose files: gx add <paths>, gx add -Add <paths>, or gx add -All'
+        return
+    }
+    if (_GxStagePaths -Paths $paths -All:$o.All -Tracked:$o.Tracked) {
+        $script:GxData['add'] = @{ Paths = @($paths | ForEach-Object { _GxMask $_ }); All = $o.All; Tracked = $o.Tracked }
     }
 }
 
@@ -3379,7 +3799,7 @@ function _GxStage {
     elseif ($o.All)      { $args += '--all' }
     elseif ($o.Tracked)  { $args += '--update' }
     elseif ($o.Intent)   { $args += '--intent-to-add' }
-    if ($o.Paths.Count) { $args += '--'; $args += $o.Paths }
+    if ($o.Paths.Count) { $args += '--'; $args += @(_GxLiteralPathspec $o.Paths) }
 
     if ($o.Patch -and -not $script:GxDry) {
         _GxGitLive $args
@@ -3409,11 +3829,11 @@ function _GxUnstage {
     if ($hasHead) {
         $args = @('restore', '--staged')
         if ($o.Patch) { $args += '--patch' }
-        if ($o.Paths.Count) { $args += '--'; $args += $o.Paths }
+        if ($o.Paths.Count) { $args += '--'; $args += @(_GxLiteralPathspec $o.Paths) }
         elseif (-not $o.Patch) { $args += @('--', ':/') }
     } else {
         $args = @('rm', '--cached', '-r', '--force', '--ignore-unmatch', '--')
-        if ($o.Paths.Count) { $args += $o.Paths } else { $args += ':/' }
+        if ($o.Paths.Count) { $args += @(_GxLiteralPathspec $o.Paths) } else { $args += ':/' }
     }
 
     if ($o.Patch -and -not $script:GxDry) {
@@ -3426,7 +3846,9 @@ function _GxUnstage {
     if ($script:GxDry) { _GxRow 'dry' 'unstage' 'repository unchanged'; return }
     _GxStagingSummary 'unstage'
 }
+#endregion
 
+#region Undo
 function _GxUndo {
     param([hashtable]$o)
     _GxHeader 'undo' (_GxCurrentBranch)
@@ -3434,9 +3856,26 @@ function _GxUndo {
     if (-not (_GxRefExists 'HEAD')) { _GxRow 'fail' 'undo' 'no commits'; return }
     $n = if ($o.Count -gt 0) { $o.Count } else { 1 }
 
-    $lg = _GxGit @('log', "-n$n", '--pretty=format:%h %s')
-    $undone = @($lg.Lines | Where-Object { $_.Trim() })
-    if ($undone.Count -lt $n) { $n = $undone.Count }
+    $state = _GxRepoState
+    if ($state) { _GxRow 'fail' 'undo' "$state - finish or abort it before undoing commits"; return }
+
+    $lg = _GxGit @('log', '--first-parent', "-n$n", '--pretty=format:%h %s')
+    if (-not $lg.Ok -or -not $lg.Lines.Count) { _GxRow 'fail' 'undo' 'could not read the commit history'; return }
+    $undone = $lg.Lines
+    $n = $undone.Count
+    $target = "HEAD~$n"
+    $hasTarget = _GxRefExists $target
+    if (-not $hasTarget) {
+        $oldestCommit = _GxGit @('cat-file', '-p', "HEAD~$($n - 1)")
+        if (-not $oldestCommit.Ok) { _GxRow 'fail' 'undo' 'could not verify the oldest selected commit'; return }
+        # A shallow boundary looks like a root to rev-list, but its commit object
+        # still records its parents. Only a real root permits removing the ref.
+        if ($oldestCommit.Lines.Count -gt 1 -and $oldestCommit.Lines[1] -cmatch '^parent ') {
+            _GxRow 'fail' 'undo' 'the parent commit is unavailable; deepen the repository history before undoing these commits'
+            return
+        }
+        if (-not (_GxCurrentBranch)) { _GxRow 'fail' 'undo' 'cannot undo the first commit from detached HEAD'; return }
+    }
     _GxRow 'info' 'undoing' "$n commit$(if ($n -ne 1) { 's' })  (changes stay staged)"
     foreach ($l in $undone) { _GxLine $l }
 
@@ -3452,7 +3891,7 @@ function _GxUndo {
             _GxRow 'warn' 'undo' 'rewriting history that is already on the upstream'
         }
     }
-    $r = if (_GxRefExists "HEAD~$n") { _GxGit @('reset', '--soft', "HEAD~$n") -Mutating }
+    $r = if ($hasTarget) { _GxGit @('reset', '--soft', $target) -Mutating }
          else                        { _GxGit @('update-ref', '-d', 'HEAD') -Mutating }
     if (-not $r.Ok) { _GxRow 'fail' 'undo' ($r.Text.Trim()); return }
     if (-not $script:GxDry) {
@@ -3460,10 +3899,9 @@ function _GxUndo {
         _GxRow 'ok' 'undo' $(if ($sh.Text.Trim()) { "done - staged: $($sh.Text.Trim())" } else { 'done' })
     }
 }
+#endregion
 
-# =====================================================================
-#  CHECK (git ls-remote: token works? repo exists?)
-# =====================================================================
+#region Remote connectivity check
 function _GxCheck {
     param([hashtable]$o)
     _GxHeader 'check' $(if ($o.Remote) { $o.Remote } else { 'all remotes' })
@@ -3507,10 +3945,9 @@ function _GxCheck {
     }
     $script:GxData['check'] = $results
 }
+#endregion
 
-# =====================================================================
-#  DOCTOR
-# =====================================================================
+#region Doctor
 function _GxDoctor {
     param([hashtable]$o)
     _GxHeader 'doctor'
@@ -3582,6 +4019,7 @@ function _GxDoctor {
                     $save = @{ P = $env:GIT_TERMINAL_PROMPT; G = $env:GCM_INTERACTIVE }
                     $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never'
                     $swc = [System.Diagnostics.Stopwatch]::StartNew()
+                    _GxDebugCommand @('credential', 'fill')
                     try { $out = @("protocol=https`nhost=$($p.Server)`n`n" | & git credential fill 2>&1 | ForEach-Object { "$_" }) }
                     finally { $env:GIT_TERMINAL_PROMPT = $save.P; $env:GCM_INTERACTIVE = $save.G }
                     if ($script:GxTrace) { _GxTrace -Kind 'read' -Code $LASTEXITCODE -Ms $swc.ElapsedMilliseconds -Text "git credential fill  (host=$($p.Server); output not recorded: it contains the token)" }
@@ -3596,10 +4034,9 @@ function _GxDoctor {
     }
     if (-not $names.Count) { _GxRow 'info' 'remotes' 'none configured  (gx setup)' }
 }
+#endregion
 
-# =====================================================================
-#  TAB COMPLETION
-# =====================================================================
+#region Tab completion
 function _GxCR { param([string]$Text, [string]$Tip) [System.Management.Automation.CompletionResult]::new($(if ($Text -match '\s') { "'$Text'" } else { $Text }), $Text, 'ParameterValue', $(if ($Tip) { $Tip } else { $Text })) }
 
 function _GxCompleteType { param([string]$Word) foreach ($t in $script:GxConfig.CommitTypes) { if ($t -like "$Word*") { _GxCR $t "commit type: $t" } } }
@@ -3610,9 +4047,6 @@ function _GxCompleteType { param([string]$Word) foreach ($t in $script:GxConfig.
 function _GxCompleteTemplates { param([string]$Word) (@((_GxIgnoreTemplates).Keys) | Sort-Object) | Where-Object { $_ -like "$Word*" } | ForEach-Object { _GxCR $_ "gitignore template: $_" } }
 
 
-
-# git lines for a completer: nothing at all (never git's error text) when the command fails, e.g. outside a repository
-function _GxGitLines { param([string[]]$ArgList) $r = _GxGit $ArgList; if ($r.Ok) { @($r.Lines | Where-Object { $_ -and $_.Trim() }) } else { @() } }
 
 function _GxCompleteRefs {
     param([string]$Word)
@@ -3752,10 +4186,9 @@ Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
     $functionCursor = $relativeCursor + 2 - $commandLength
     [System.Management.Automation.CommandCompletion]::CompleteInput($functionText, $functionCursor, $null).CompletionMatches
 }
+#endregion
 
-# =====================================================================
-#  LOG
-# =====================================================================
+#region Log
 function _GxLog {
     param([hashtable]$o)
     $curBr = _GxCurrentBranch
@@ -3803,10 +4236,9 @@ function _GxLog {
     else                        { $a += '--graph' }
     _GxGitLive $a
 }
+#endregion
 
-# =====================================================================
-#  DIFF
-# =====================================================================
+#region Diff
 function _GxDiff {
     param([hashtable]$o)
     _GxHeader 'diff' (_GxCurrentBranch)
@@ -3863,7 +4295,9 @@ function _GxDiff {
         }
     }
 }
+#endregion
 
+#region Display metadata
 $script:GxDisplayName = 'Git Executor (GX)'
 $script:GxDisplayVersion = 'v0.0.0 prerelease'
 $script:GxVersion = try {
@@ -3873,10 +4307,9 @@ $script:GxVersion = try {
     }
     if ($manifestPath -and (Test-Path $manifestPath)) { (Import-PowerShellDataFile -Path $manifestPath).ModuleVersion.ToString() } else { '0.3.0' }
 } catch { '0.3.0' }
+#endregion
 
-# =====================================================================
-#  USER CONFIG FILE  (~/.gx.json or $env:GX_CONFIG) - overlays the defaults above
-# =====================================================================
+#region Configuration loading and example
 function _GxConfigPath {
     if ($env:GX_CONFIG) { return $env:GX_CONFIG }
     return (Join-Path $HOME '.gx.json')
@@ -3894,67 +4327,110 @@ function _GxLoadConfig {
     catch { $st.Error = $_.Exception.Message; Write-Warning "gx: ignoring $path - $($st.Error)"; return }
     if ($j -isnot [hashtable]) { $st.Error = 'top level must be a JSON object'; Write-Warning "gx: ignoring $path - $($st.Error)"; return }
 
-    $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'providers', 'hosts',
-             'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType'
-    $st.Unknown = @($j.Keys | Where-Object { $known -notcontains $_ })
+    try {
+        $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'providers', 'hosts',
+                 'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType', 'semver'
+        $st.Unknown = @($j.Keys | Where-Object { $known -notcontains $_ })
 
-    if ($j.ContainsKey('originType')) {
-        if ($j.originType -in 'gitlab', 'github', 'gitea', 'custom') { $c.OriginType = [string]$j.originType }
-        else { $st.Notes += 'originType must be gitlab, github, gitea or custom; using the default' }
-    }
-    if ($j.user)      { $c.User = "$($j.user)" }
-    if ($j.namespace) { $c.Namespace = "$($j.namespace)" }
-    if ($j.branch)    { $c.Branch = "$($j.branch)" }
-    if ($null -ne $j.logCount) { $c.LogCount = [int]$j.logCount }
-    if ($j.ContainsKey('tokenHelperShell')) {
-        if ($j.tokenHelperShell -in 'PowerShell', 'Sh') { $c.TokenHelperShell = [string]$j.tokenHelperShell }
-        else { $st.Notes += 'tokenHelperShell must be PowerShell or Sh; using PowerShell' }
-    }
-    if ($j.commitTypes)    { $c.CommitTypes = @($j.commitTypes | ForEach-Object { "$_" }) }
-    if ($j.commitTypesAdd) { $c.CommitTypes = @(@($c.CommitTypes) + @($j.commitTypesAdd | ForEach-Object { "$_" }) | Select-Object -Unique) }
-    if ($j.palette -is [hashtable]) {
-        foreach ($k in $j.palette.Keys) { if ($c.Palette.ContainsKey($k)) { $c.Palette[$k] = [int]$j.palette[$k] } else { $st.Notes += "palette.$k is not a known colour slot" } }
-    }
-    if ($j.providers -is [hashtable]) {
-        foreach ($k in $j.providers.Keys) {
-            $pv = $j.providers[$k]
-            if (-not $c.Providers.ContainsKey($k) -or $pv -isnot [hashtable]) { $st.Notes += "providers.$k ignored (built-ins: $($c.Providers.Keys -join ', '))"; continue }
-            if ($pv.server)   { $c.Providers[$k].Server = "$($pv.server)" }
-            if ($pv.tokenVar) { $c.Providers[$k].TokenVar = "$($pv.tokenVar)" }
+        if ($j.ContainsKey('originType')) {
+            if ($j.originType -in 'gitlab', 'github', 'gitea', 'custom') { $c.OriginType = [string]$j.originType }
+            else { $st.Notes += 'originType must be gitlab, github, gitea or custom; using the default' }
         }
-    }
-    if ($j.hosts -is [hashtable]) {
-        foreach ($k in $j.hosts.Keys) {
-            if ($c.Providers.ContainsKey("$($j.hosts[$k])")) { $c.Hosts[$k] = "$($j.hosts[$k])" } else { $st.Notes += "hosts.$k -> '$($j.hosts[$k])' is not one of: $($c.Providers.Keys -join ', ')" }
+        if ($j.user)      { $c.User = "$($j.user)" }
+        if ($j.namespace) { $c.Namespace = "$($j.namespace)" }
+        if ($j.branch)    { $c.Branch = "$($j.branch)" }
+        if ($null -ne $j.logCount) { $c.LogCount = [int]$j.logCount }
+        if ($j.ContainsKey('tokenHelperShell')) {
+            if ($j.tokenHelperShell -in 'PowerShell', 'Sh') { $c.TokenHelperShell = [string]$j.tokenHelperShell }
+            else { $st.Notes += 'tokenHelperShell must be PowerShell or Sh; using PowerShell' }
         }
-    }
-    $mkId = { param($x) if ($x -is [hashtable] -and $x.name -and $x.email -and "$($x.name)$($x.email)" -notmatch '[\r\n]') { @{ Name = "$($x.name)"; Email = "$($x.email)" } } else { $null } }
-    if ($j.identity) { $id = & $mkId $j.identity; if ($id) { $c.Identity = $id } else { $st.Notes += 'identity needs name and email' } }
-    if ($j.identities -is [hashtable]) {
-        foreach ($k in $j.identities.Keys) { $id = & $mkId $j.identities[$k]; if ($id) { $c.Identities[$k] = $id } else { $st.Notes += "identities.$k needs name and email" } }
-    }
-    if ($j.guard -is [hashtable]) {
-        $g = $j.guard; $cg = $c.Guard
-        if ($null -ne $g.enabled)   { $cg.Enabled = [bool]$g.enabled }
-        if ($null -ne $g.maxFileMB) { $cg.MaxFileMB = [double]$g.maxFileMB }
-        if ($g.allowPaths)          { $cg.AllowPaths = @($g.allowPaths | ForEach-Object { "$_" }) }
-        foreach ($e in @($g.extraNamePatterns)) {
-            if ($e -is [hashtable] -and $e.re) { try { [void][regex]::new($e.re); $cg.NamePatterns += @{ Re = "$($e.re)"; Why = $(if ($e.why) { "$($e.why)" } else { 'custom pattern' }) } } catch { $st.Notes += "guard.extraNamePatterns: bad regex '$($e.re)'" } }
+        if ($j.ContainsKey('semver')) {
+            if ($j.semver -is [hashtable]) {
+                foreach ($key in $j.semver.Keys) {
+                    if ($key -ne 'tagSuffix') { $st.Notes += "semver.$key is not a known setting" }
+                }
+                if ($j.semver.ContainsKey('tagSuffix')) {
+                    $suffix = $j.semver.tagSuffix
+                    if ($null -eq $suffix -or $suffix -is [string]) { $c.Semver.TagSuffix = $suffix }
+                    else { $st.Notes += 'semver.tagSuffix must be a string or null; using automatic tag detection' }
+                }
+            } else { $st.Notes += 'semver must be an object; using automatic tag detection' }
         }
-        foreach ($e in @($g.extraContentPatterns)) {
-            if ($e -is [hashtable] -and $e.re) { try { [void][regex]::new($e.re); $cg.ContentPatterns += @{ Re = "$($e.re)"; Name = $(if ($e.name) { "$($e.name)" } else { 'custom pattern' }) } } catch { $st.Notes += "guard.extraContentPatterns: bad regex '$($e.re)'" } }
+        if ($j.commitTypes)    { $c.CommitTypes = @($j.commitTypes | ForEach-Object { "$_" }) }
+        if ($j.commitTypesAdd) { $c.CommitTypes = @(@($c.CommitTypes) + @($j.commitTypesAdd | ForEach-Object { "$_" }) | Select-Object -Unique) }
+        if ($j.palette -is [hashtable]) {
+            foreach ($k in $j.palette.Keys) {
+                if ($k -eq 'menu') {
+                    if ($j.palette[$k] -isnot [hashtable]) { $st.Notes += 'palette.menu must be an object'; continue }
+                    foreach ($role in $j.palette.menu.Keys) {
+                        if (-not $c.Palette.Menu.ContainsKey($role)) { $st.Notes += "palette.menu.$role is not a known style role"; continue }
+                        $value = $j.palette.menu[$role]
+                        $properties = if ($value -is [hashtable]) { $value } else { @{ color = $value } }
+                        foreach ($property in $properties.Keys) {
+                            $setting = $properties[$property]
+                            switch ($property) {
+                                'color' {
+                                    if (($setting -is [int] -or $setting -is [long]) -and $setting -ge 0 -and $setting -le 255) {
+                                        $c.Palette.Menu[$role].Color = [int]$setting
+                                    } else { $st.Notes += "palette.menu.$role.color must be an integer from 0 to 255" }
+                                }
+                                { $_ -in 'bold', 'italic' } {
+                                    if ($setting -is [bool]) { $c.Palette.Menu[$role][$property] = $setting }
+                                    else { $st.Notes += "palette.menu.$role.$property must be a boolean" }
+                                }
+                                default { $st.Notes += "palette.menu.$role.$property is not a known style property" }
+                            }
+                        }
+                    }
+                } elseif ($c.Palette.ContainsKey($k)) { $c.Palette[$k] = [int]$j.palette[$k] }
+                else { $st.Notes += "palette.$k is not a known colour slot" }
+            }
         }
-    }
-    if ($j.recommended -is [hashtable]) { foreach ($k in $j.recommended.Keys) { $c.Recommended[$k] = "$($j.recommended[$k])" } }
-    if ($j.roots) { $c.Roots = @($j.roots | ForEach-Object { "$_" }) }
-    if ($j.traceLog) { $c.TraceLog = "$($j.traceLog)" }
-    if ($j.gitignore -is [hashtable]) {
-        if ($j.gitignore.default) { $c.Gitignore.Default = @($j.gitignore.default | ForEach-Object { "$_" }) }
-        if ($j.gitignore.templates -is [hashtable]) {
-            foreach ($k in $j.gitignore.templates.Keys) { $c.Gitignore.Templates[$k] = @($j.gitignore.templates[$k] | ForEach-Object { "$_" }) }
+        if ($j.providers -is [hashtable]) {
+            foreach ($k in $j.providers.Keys) {
+                $pv = $j.providers[$k]
+                if (-not $c.Providers.ContainsKey($k) -or $pv -isnot [hashtable]) { $st.Notes += "providers.$k ignored (built-ins: $($c.Providers.Keys -join ', '))"; continue }
+                if ($pv.server)   { $c.Providers[$k].Server = "$($pv.server)" }
+                if ($pv.tokenVar) { $c.Providers[$k].TokenVar = "$($pv.tokenVar)" }
+            }
         }
+        if ($j.hosts -is [hashtable]) {
+            foreach ($k in $j.hosts.Keys) {
+                if ($c.Providers.ContainsKey("$($j.hosts[$k])")) { $c.Hosts[$k] = "$($j.hosts[$k])" } else { $st.Notes += "hosts.$k -> '$($j.hosts[$k])' is not one of: $($c.Providers.Keys -join ', ')" }
+            }
+        }
+        $mkId = { param($x) if ($x -is [hashtable] -and $x.name -and $x.email -and "$($x.name)$($x.email)" -notmatch '[\r\n]') { @{ Name = "$($x.name)"; Email = "$($x.email)" } } else { $null } }
+        if ($j.identity) { $id = & $mkId $j.identity; if ($id) { $c.Identity = $id } else { $st.Notes += 'identity needs name and email' } }
+        if ($j.identities -is [hashtable]) {
+            foreach ($k in $j.identities.Keys) { $id = & $mkId $j.identities[$k]; if ($id) { $c.Identities[$k] = $id } else { $st.Notes += "identities.$k needs name and email" } }
+        }
+        if ($j.guard -is [hashtable]) {
+            $g = $j.guard; $cg = $c.Guard
+            if ($null -ne $g.enabled)   { $cg.Enabled = [bool]$g.enabled }
+            if ($null -ne $g.maxFileMB) { $cg.MaxFileMB = [double]$g.maxFileMB }
+            if ($g.allowPaths)          { $cg.AllowPaths = @($g.allowPaths | ForEach-Object { "$_" }) }
+            foreach ($e in @($g.extraNamePatterns)) {
+                if ($e -is [hashtable] -and $e.re) { try { [void][regex]::new($e.re); $cg.NamePatterns += @{ Re = "$($e.re)"; Why = $(if ($e.why) { "$($e.why)" } else { 'custom pattern' }) } } catch { $st.Notes += "guard.extraNamePatterns: bad regex '$($e.re)'" } }
+            }
+            foreach ($e in @($g.extraContentPatterns)) {
+                if ($e -is [hashtable] -and $e.re) { try { [void][regex]::new($e.re); $cg.ContentPatterns += @{ Re = "$($e.re)"; Name = $(if ($e.name) { "$($e.name)" } else { 'custom pattern' }) } } catch { $st.Notes += "guard.extraContentPatterns: bad regex '$($e.re)'" } }
+            }
+        }
+        if ($j.recommended -is [hashtable]) { foreach ($k in $j.recommended.Keys) { $c.Recommended[$k] = "$($j.recommended[$k])" } }
+        if ($j.roots) { $c.Roots = @($j.roots | ForEach-Object { "$_" }) }
+        if ($j.traceLog) { $c.TraceLog = "$($j.traceLog)" }
+        if ($j.gitignore -is [hashtable]) {
+            if ($j.gitignore.default) { $c.Gitignore.Default = @($j.gitignore.default | ForEach-Object { "$_" }) }
+            if ($j.gitignore.templates -is [hashtable]) {
+                foreach ($k in $j.gitignore.templates.Keys) { $c.Gitignore.Templates[$k] = @($j.gitignore.templates[$k] | ForEach-Object { "$_" }) }
+            }
+        }
+        $st.Loaded = $true
+    } catch {
+        $script:GxConfig = _GxDefaultConfig
+        $st.Error = $_.Exception.Message
+        Write-Warning "gx: ignoring $path - $($st.Error)"
     }
-    $st.Loaded = $true
 }
 
 $script:GxConfigExample = @'
@@ -3965,6 +4441,7 @@ $script:GxConfigExample = @'
   "originType": "gitlab",
   "logCount": 25,
   "tokenHelperShell": "PowerShell",
+  "semver": { "tagSuffix": null },
 
   "identity": { "name": "Your Name", "email": "you@example.com" },
   "identities": {
@@ -3995,13 +4472,51 @@ $script:GxConfigExample = @'
     "templates": { "terraform": [".terraform/", "*.tfstate", "*.tfstate.*"] }
   },
 
-  "palette": { "label": 39, "ok": 114, "warn": 214, "err": 203, "dim": 244, "subject": 252, "body": 250, "modified": 216, "untracked": 151, "author": 117, "date": 109 }
+  "palette": {
+    "label": 39,
+    "ok": 114,
+    "warn": 214,
+    "err": 203,
+    "dim": 244,
+    "subject": 252,
+    "body": 250,
+    "modified": 216,
+    "untracked": 151,
+    "author": 117,
+    "date": 109,
+    "menu": {
+      "title": {
+        "color": 183,
+        "bold": true
+      },
+      "controls": {
+        "color": 117,
+        "bold": true
+      },
+      "label": {
+        "color": 252
+      },
+      "selected": {
+        "color": 151,
+        "bold": true
+      },
+      "description": {
+        "color": 244,
+        "italic": true
+      },
+      "hash": {
+        "color": 182
+      },
+      "border": {
+        "color": 60
+      }
+    }
+  }
 }
 '@
+#endregion
 
-# =====================================================================
-#  IDENTITY  (per-repo user.name / user.email from config)
-# =====================================================================
+#region Repository author identity
 function _GxIdentityFor {
     param([string]$Server)
     $c = $script:GxConfig
@@ -4017,15 +4532,16 @@ function _GxApplyIdentity {
     $n = _GxGit @('config', '--local', '--get', 'user.name')
     $e = _GxGit @('config', '--local', '--get', 'user.email')
     if ($n.Ok -and $e.Ok) { _GxRow 'info' 'identity' "$($n.Text.Trim()) <$($e.Text.Trim())>  (already set in this repo)"; return }
-    $a = _GxGit @('config', '--local', 'user.name', $id.Name) -Mutating
-    $b = _GxGit @('config', '--local', 'user.email', $id.Email) -Mutating
-    if ($a.Ok -and $b.Ok) { _GxRow 'ok' 'identity' "$($id.Name) <$($id.Email)>  (this repo only)" }
+    $a = if ($n.Ok) { $n } else { _GxGit @('config', '--local', 'user.name', $id.Name) -Mutating }
+    $b = if ($e.Ok) { $e } else { _GxGit @('config', '--local', 'user.email', $id.Email) -Mutating }
+    $name = if ($n.Ok) { $n.Text.Trim() } else { $id.Name }
+    $email = if ($e.Ok) { $e.Text.Trim() } else { $id.Email }
+    if ($a.Ok -and $b.Ok) { _GxRow 'ok' 'identity' "$name <$email>  (this repo only)" }
     else { _GxRow 'fail' 'identity' "$($a.Text) $($b.Text)" }
 }
+#endregion
 
-# =====================================================================
-#  SCAFFOLDS: .gitignore templates, README, LICENSE
-# =====================================================================
+#region Scaffolding and ignore templates
 $script:GxIgnoreBuiltin = @{
     secrets    = @('.env', '.env.*', '!.env.example', '!.env.sample', '!.env.template', '*.pem', '*.key', '*.p12', '*.pfx', '*.kdbx',
                    'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', '.netrc', '.git-credentials', 'credentials.json', 'secrets.json', '*.secret')
@@ -4152,10 +4668,9 @@ function _GxIgnoreMode {
         foreach ($f in ($t | Select-Object -First 8)) { _GxLine $f }
     }
 }
+#endregion
 
-# =====================================================================
-#  TAG
-# =====================================================================
+#region Tag
 function _GxParseSemver {
     param([string]$Tag)
     if ($Tag -match '^(?<p>v?)(?<a>\d+)\.(?<b>\d+)\.(?<c>\d+)(?<rest>[-+].*)?$') {
@@ -4185,7 +4700,7 @@ function _GxTag {
             return
         }
         if ($o.Push -and -not (_GxRemoteUrl $remote)) { _GxRow 'fail' 'remote' "no '$remote' remote"; return }
-        $d = _GxGit @('tag', '-d', $o.Delete) -Mutating
+        $d = _GxGit @('tag', '-d', '--', $o.Delete) -Mutating
         if (-not $d.Ok) { _GxRow 'fail' 'tag' $d.Text; return }
         _GxRow 'ok' 'deleted' "$($o.Delete)  (local)"
         if ($o.Push) {
@@ -4258,7 +4773,8 @@ function _GxTag {
 
     $ta = @('tag')
     if ($exists) { $ta += '-f' }
-    if ($o.Lightweight) { $ta += $name } else { $ta += @('-a', $name, '-m', (_GxFirst $o.Message "Release $name")) }
+    if (-not $o.Lightweight) { $ta += @('-a', '-m', (_GxFirst $o.Message "Release $name")) }
+    $ta += @('--', $name)
     if ($o.Base) { $ta += $o.Base }
     $t = _GxGit $ta -Mutating
     if (-not $t.Ok) { _GxRow 'fail' 'tag' ($t.Lines | Select-Object -First 1); return }
@@ -4271,10 +4787,9 @@ function _GxTag {
         [void](_GxDoPush $pa (_GxRemoteCtx $remote))
     }
 }
+#endregion
 
-# =====================================================================
-#  OPEN (web pages built from the remote url - no API)
-# =====================================================================
+#region Browser destinations
 function _GxUrlPath {
     param([string]$Ref)
     return ((($Ref -split '/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
@@ -4371,10 +4886,9 @@ function _GxWebInfo {
     if (-not $p) { return $null }
     return [pscustomobject]@{ Type = (_GxInferType $p.Server 'custom'); Server = $p.Server; Path = $p.Path; Base = "https://$($p.Server)/$($p.Path)" }
 }
+#endregion
 
-# =====================================================================
-#  SWEEP (many repos at once) + token migration
-# =====================================================================
+#region Repository sweep and credential migration
 function _GxFindRepos {
     param([string[]]$Roots, [int]$Depth)
     $skip = @('node_modules', 'vendor', 'bin', 'obj', 'target', 'dist', 'build', '__pycache__', 'venv')
@@ -4460,10 +4974,7 @@ function _GxMigrateRemote {
         try { $hOk = _GxSetHelper $p.Server $user $tokenVar 'Env' } finally { $script:GxQuiet = $q }
         if (-not $hOk) { _GxRow 'fail' $label 'could not install the credential helper'; return 'failed' }
         $pu = _GxGit @('config', '--local', '--get-all', "remote.$Remote.pushurl")
-        if ($pu.Ok -and @($pu.Lines | Where-Object { (_GxParseUrl $_).HasToken }).Count) {
-            [void](_GxGit @('config', '--local', '--unset-all', "remote.$Remote.pushurl") -Mutating)
-            foreach ($x in $pu.Lines) { $px = _GxParseUrl $x; [void](_GxGit @('config', '--local', '--add', "remote.$Remote.pushurl", $(if ($px) { $px.Clean } else { $x })) -Mutating) }
-        }
+        if ($pu.Ok -and -not (_GxMigratePushUrls $Remote $pu.Lines)) { return 'failed' }
         _GxRow $(if ($script:GxDry) { 'info' } else { 'ok' }) $(if ($script:GxDry) { 'would migrate' } else { 'migrated' }) ($label + ':  token removed from the URL, helper reads $env:' + $tokenVar)
         return 'migrated'
     } finally { $script:GxDir = $null }
@@ -4537,10 +5048,9 @@ function _GxSweep {
         }
     }
 }
+#endregion
 
-# =====================================================================
-#  CONFIG MODE
-# =====================================================================
+#region Config command
 function _GxConfigMode {
     param([hashtable]$o)
     if ($o.Reload) { _GxLoadConfig }
@@ -4574,15 +5084,15 @@ function _GxConfigMode {
     _GxRow 'info' 'guard' (New-kvstring "$gd   {confval:kv:maxFile=$($c.Guard.MaxFileMB)MB}   {prop:kv:patterns=$($c.Guard.NamePatterns.Count) name, $($c.Guard.ContentPatterns.Count) content}   {prop:kv:allowed=$(@($c.Guard.AllowPaths).Count)}")
     if ($c.Roots.Count) { _GxRow 'info' 'roots' ($c.Roots -join ', ') }
     _GxRow 'info' 'token helper' $c.TokenHelperShell
+    _GxRow 'info' 'semver suffix' $(if ($null -eq $c.Semver.TagSuffix) { '(automatic)' } elseif ($c.Semver.TagSuffix -eq '') { '(stable tags only)' } else { $c.Semver.TagSuffix })
     _GxRow 'info' 'trace log' $(if (_GxTraceLogPath) { "$(_GxTraceLogPath)  (used by -CommandTrace)" } else { 'none  (set "traceLog" or $env:GX_TRACE_LOG to keep a file of every -CommandTrace run)' })
     _GxRow 'info' 'commit types' ($c.CommitTypes -join ', ')
     _GxRow 'info' 'init ignore' ($c.Gitignore.Default -join ', ')
-    $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType }
+    $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu }
 }
+#endregion
 
-# =====================================================================
-#  TERMINAL LOGO + HELP
-# =====================================================================
+#region Banner and help reference data
 $script:GxGlyph = @{
     g = @('.####', '#...#', '#...#', '#...#', '.####', '....#', '.###.')
     x = @('#...#', '.#.#.', '..#..', '.#.#.', '#...#', '.....', '.....')
@@ -4617,6 +5127,8 @@ $script:GxCommon = @(
     @('-Force', 'override a safety stop (the specific meaning is listed per mode)'),
     @('-Quiet', 'no output (the exit code and -PassThru still work)'),
     @('-CommandTrace', 'show every git command the action runs, with exit code and timing (also in -PassThru Data.trace)'),
+    @('-Debug', 'print masked commands before execution; retain them in Data.debug (PowerShell common parameter)'),
+    @('-Live / -IT', 'selection menus for switch, branch, log, diff, ignore and open; interactive terminal only'),
     @('-PassThru', 'also return a result object: Mode, Ok, ExitCode, Rows, Data'),
     @('-Json', 'print JSON, formatted through jq when available (implies -Quiet; not for log/diff)'),
     @('-Help', 'this screen, or gx <mode> -Help for one mode')
@@ -4656,15 +5168,16 @@ $script:GxDocs = @{
                      'Quote a message that contains # ; | & > < $ or a word that starts with - : PowerShell would otherwise cut it off.') }
     push = @{ Group = 'everyday'; Order = 4
         Summary  = 'push with a commit preview; sets the upstream on a new branch'
-        Usage    = @('gx push [-Remote r] [-Tags] [-Mr] [-CiSkip] [-Open] [-Force]')
+        Usage    = @('gx push [-Remote r] [-Tags] [-Mr] [-CiSkip] [-Open] [-Force]', 'gx push -TagsOnly [-Force] [-Remote r] [-DryRun]')
         Options  = @(
             @('-Mr', 'GitLab: ask for a merge request via push options (-o merge_request.create)'),
             @('-CiSkip', 'GitLab: -o ci.skip'),
             @('-Open', 'open the merge/pull-request link that the server prints after the push'),
             @('-Tags', 'also push tags'),
-            @('-Force', '--force-with-lease (never a bare --force); warns on the default branch'),
+            @('-TagsOnly', 'push all local tags without pushing branches; preserves remote-only tags'),
+            @('-Force', 'branch pushes use --force-with-lease; with -TagsOnly, overwrite remote tags using --force'),
             @('-Remote r', 'push somewhere other than origin'))
-        Examples = @('gx push', 'gx push -Mr -Open', 'gx push -Force')
+        Examples = @('gx push', 'gx push -Mr -Open', 'gx push -Force', 'gx push -TagsOnly -Force -DryRun', 'gx push -TagsOnly -Force')
         Notes    = @('Failures are translated: auth, not found (with the push-to-create story per provider), permission, rejected, network.') }
     pull = @{ Group = 'everyday'; Order = 5
         Summary  = 'fast-forward only by default; says what to do when the branches diverged'
@@ -4700,7 +5213,7 @@ $script:GxDocs = @{
         Usage    = @('gx stage <paths...>', 'gx stage -All | -Tracked | -Patch', 'gx stage <paths...> -Intent')
         Options  = @(@('-All', 'stage all tracked and untracked changes'), @('-Tracked', 'stage modifications and deletions of tracked files'), @('-Patch', 'interactively select hunks in Git''s native terminal UI'), @('-Intent', 'mark untracked paths for review without staging their content'))
         Examples = @('gx stage src/app.ps1', 'gx stage -All', 'gx stage new-file.ps1 -Intent', 'gx stage src/app.ps1 -Patch')
-        Notes    = @('Paths are passed after --, so names beginning with a dash are treated literally.') }
+        Notes    = @('Explicit paths are literal, including names with brackets or a leading dash.') }
     unstage = @{ Group = 'everyday'; Order = 10
         Summary  = 'remove paths or selected hunks from the index while preserving worktree content'
         Usage    = @('gx unstage [paths...] [-Patch]')
@@ -4711,7 +5224,7 @@ $script:GxDocs = @{
         Summary  = 'soft-undo the last commit(s): changes stay staged'
         Usage    = @('gx undo [-Count n] [-Force]')
         Options  = @(@('-Count n', 'how many commits'), @('-Force', 'allow it when the commit is already on the upstream (you will need a force push later)'))
-        Examples = @('gx undo', 'gx undo -Count 2') ; Notes = @('Also works on the very first commit of a repository.') }
+        Examples = @('gx undo', 'gx undo -Count 2') ; Notes = @('Follows first-parent history and stops if a shallow boundary hides the required parent.') }
     tag = @{ Group = 'everyday'; Order = 10
         Summary  = 'list tags and unreleased commits, create annotated tags, bump semver'
         Usage    = @('gx tag', 'gx tag <name> [-Message text] [-Push]', 'gx tag -Bump patch|minor|major [-Push]', 'gx tag -Delete <name> [-Push -Force]')
@@ -4815,14 +5328,33 @@ $script:GxDocs = @{
         Notes    = @('-Fix never touches a repo whose env var is unset (it would stop working). Roots default to "roots" in the config.') }
     semver = @{ Group = 'diagnose'; Order = 4
         Summary  = 'next SemVer calculated from Conventional Commits in Git history'
-        Usage    = @('gx semver', 'gx semver [-MinorTypes feat] [-PatchTypes fix,perf]')
+        Usage    = @('gx semver [-TagSuffix suffix] [-Base tag]', 'gx semver [-MinorTypes feat] [-PatchTypes fix,perf]')
         Options  = @(
+            @('-TagSuffix suffix', 'literal tag suffix; overrides config semver.tagSuffix (alias: -Prefex)'),
+            @('-Base tag', 'explicit matching release tag, including outside the current branch history'),
             @('-MinorTypes types', 'commit types that bump MINOR (default: feat)'),
             @('-PatchTypes types',  'commit types that bump PATCH (default: fix, perf)'))
-        Examples = @('gx semver', 'gx semver -PassThru', 'gx semver -MinorTypes feat,docs -PatchTypes fix', 'gx semver -Json | ConvertFrom-Json')
+        Examples = @('gx semver', 'gx semver -TagSuffix "-release"', 'gx semver -TagSuffix "-release" -Base v0.43.7-release', 'gx semver -MinorTypes feat,docs -PatchTypes fix', 'gx semver -Json | ConvertFrom-Json')
         Notes    = @('Scans from the nearest reachable stable SemVer tag (vX.Y.Z or X.Y.Z) to HEAD.',
+                     'When no stable tags exist, X.Y.Z-release and vX.Y.Z-release tags are detected automatically.',
+                     'Set semver.tagSuffix in config to select a tag family by default; null keeps automatic detection, empty string selects stable tags only.',
+                     'A suffix selects that release-tag family; without -Base, the tag must be reachable from HEAD.',
                      'One bump is applied per release regardless of how many commits of that type exist.',
                      'Result is stored in -PassThru Data.semver for scripting.') }
+}
+
+$script:GxLiveModes = @{
+    switch = 'select a local or remote branch; positional text starts the filter'
+    branch = 'list branches, then select one to switch; -All includes remote branches'
+    log = 'select a branch or tag to inspect with the existing log options'
+    diff = 'select a branch or tag as the comparison base'
+    ignore = 'select one gitignore template to add'
+    open = 'select the repository page to open; supports -Print'
+}
+foreach ($liveMode in $script:GxLiveModes.Keys) {
+    $script:GxDocs[$liveMode].Options += ,@('-Live / -IT', $script:GxLiveModes[$liveMode])
+    $script:GxDocs[$liveMode].Examples += "gx $liveMode -Live"
+    $script:GxDocs[$liveMode].Notes += 'Menus require a terminal and reject CI, -Quiet, -Json and -PassThru; Escape cancels. Tab cycles the display mode; type to filter.'
 }
 
 $script:GxGroups = @(
@@ -4830,10 +5362,9 @@ $script:GxGroups = @(
     @('repo', 'repo setup'),
     @('diagnose', 'diagnose')
 )
+#endregion
 
-# =====================================================================
-#  SEMVER wrapper (bridges Get-SemVer into the gx dispatch surface)
-# =====================================================================
+#region Semantic version command
 function _GxSemver {
     param([hashtable]$o)
     _GxHeader 'semver' (_GxCurrentBranch)
@@ -4841,6 +5372,9 @@ function _GxSemver {
 
     try {
         $splat = @{}
+        if ($o.TagSuffixSpecified) { $splat['TagSuffix'] = $o.TagSuffix }
+        elseif ($null -ne $script:GxConfig.Semver.TagSuffix) { $splat['TagSuffix'] = $script:GxConfig.Semver.TagSuffix }
+        if ($o.Base) { $splat['Base'] = $o.Base }
         if ($o.MinorTypes -and $o.MinorTypes.Count) { $splat['MinorTypes'] = $o.MinorTypes }
         if ($o.PatchTypes  -and $o.PatchTypes.Count) { $splat['PatchTypes']  = $o.PatchTypes  }
 
@@ -4862,7 +5396,9 @@ function _GxSemver {
         _GxRow 'fail' 'semver' $_.Exception.Message
     }
 }
+#endregion
 
+#region Help rendering
 function _GxHelpGroupHeader {
     param([string]$Text)
     $title = (Get-Culture).TextInfo.ToTitleCase($Text)
@@ -4947,10 +5483,12 @@ function _GxModeHelp {
         foreach ($n in $d.Notes) { Write-Host ('   ' + (_GxC $p.dim $n)) }
     }
     Write-Host ''
-    Write-Host ('   ' + (_GxC $p.dim 'everywhere: -DryRun -Quiet -PassThru -Json -CommandTrace -Force   (gx -Help lists them)'))
+    Write-Host ('   ' + (_GxC $p.dim 'everywhere: -DryRun -Quiet -PassThru -Json -CommandTrace -Debug -Force   (gx -Help lists them)'))
     Write-Host ''
 }
+#endregion
 
+#region JSON output
 function _GxFindJq {
     $command = Get-Command jq -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) { return $command.Source }
@@ -5002,10 +5540,9 @@ function _GxFormatJson {
     if ($formatted.Ok) { return $formatted.Text }
     return $Json
 }
+#endregion
 
-# =====================================================================
-#  ENTRY POINT
-# =====================================================================
+#region Public gx command
 function gx {
     <#
     .SYNOPSIS
@@ -5055,7 +5592,7 @@ function gx {
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
-        [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Commit', 'Push', 'Pull', 'Sync',
+        [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                      'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
                      'Check', 'Doctor', 'Sweep', 'Semver', 'Help')]
         [string]$Mode,
@@ -5088,6 +5625,8 @@ function gx {
         [switch]$Json,
         [switch]$Quiet,
         [switch]$CommandTrace,
+        [Alias('IT')]
+        [switch]$Live,
 
         # log / status / sweep
         [ValidateSet('Compact', 'Full')]
@@ -5129,6 +5668,7 @@ function gx {
         # push / pull / sync / tag
         [string]$Remote,
         [switch]$Tags,
+        [switch]$TagsOnly,
         [switch]$Mr,
         [switch]$CiSkip,
         [switch]$Open,
@@ -5173,6 +5713,8 @@ function gx {
         [switch]$MirrorRefs,
 
         # semver
+        [Alias('Prefex')]
+        [string]$TagSuffix,
         [string[]]$MinorTypes,
         [string[]]$PatchTypes
     )
@@ -5188,6 +5730,9 @@ function gx {
     $script:GxDir      = $null
     $script:GxSecrets  = @()
     $script:GxTrace     = [bool]$CommandTrace
+    $script:GxDebug = [bool]$PSBoundParameters['Debug']
+    $script:GxDebugCommands = [System.Collections.Generic.List[object]]::new()
+    $script:GxInvocationActive = $true
     $script:GxTraceLog  = $null
     $script:GxTraceLogWarned = $false
     if ($CommandTrace) { $script:GxTraceLog = [System.Collections.Generic.List[object]]::new() }   # not `= if (...) { List }`: the pipeline would unroll an empty list to $null
@@ -5210,7 +5755,7 @@ function gx {
     }
     $syncOpts = @{
         Remote = $Remote; RemoteBound = $PSBoundParameters.ContainsKey('Remote')
-        Force = [bool]$Force; Tags = [bool]$Tags; Mr = [bool]$Mr; CiSkip = [bool]$CiSkip; Open = [bool]$Open
+        Force = [bool]$Force; Tags = [bool]$Tags; TagsOnly = [bool]$TagsOnly; Mr = [bool]$Mr; CiSkip = [bool]$CiSkip; Open = [bool]$Open
         Rebase = [bool]$Rebase; Merge = [bool]$Merge; Autostash = [bool]$Autostash; All = [bool]$All; Push = [bool]$Push
     }
 
@@ -5221,9 +5766,38 @@ function gx {
             else                  { _GxHelp }
         }
         elseif (-not (Get-Command git -ErrorAction SilentlyContinue)) { _GxRow 'fail' 'git' 'git not found on PATH' }
+        elseif ($TagsOnly -and $Mode -ne 'Push') { _GxRow 'fail' 'tags' '-TagsOnly is supported by gx push' }
+        elseif ($TagsOnly -and $words.Count) { _GxRow 'fail' 'tags' '-TagsOnly pushes all local tags; unexpected arguments (gx push -Help)' }
+        elseif ($Live -and $Mode -notin 'Switch', 'Branch', 'Log', 'Diff', 'Ignore', 'Open') { _GxRow 'fail' 'live' '-Live supports switch, branch, log, diff, ignore and open' }
+        elseif ($Live -and -not (_GxCanPrompt)) { _GxRow 'fail' 'live' '-Live requires an interactive terminal without CI, -Quiet, -Json or -PassThru' }
+        elseif ($Live -and (($Mode -eq 'Branch' -and ($Delete -or $Clean)) -or
+            ($Mode -eq 'Switch' -and ($Create -or $Base)) -or ($Mode -eq 'Log' -and ($All -or $Branch)) -or
+            ($Mode -eq 'Diff' -and ($Base -or $To -or $Main -or $Staged)) -or ($Mode -eq 'Ignore' -and $List))) {
+            _GxRow 'fail' 'live' '-Live cannot be combined with explicit selection or branch deletion/creation options; use gx <mode> -Help'
+        }
         elseif ($Json -and $Mode -in 'Log', 'Diff') { _GxRow 'fail' 'json' "-Json is not supported for $Mode (it streams git output directly)" }
         else {
             if (-not $Mode) { $Mode = 'Status' }
+            $runAction = $true
+            if ($Live -and $Mode -notin 'Branch', 'Switch') {
+                if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; $runAction = $false }
+                else {
+                    $selection = _GxLiveSelection -Mode $Mode -Filter $(if ($Mode -in 'Ignore', 'Open') { $first } else { '' })
+                    if (-not $selection) {
+                        $script:GxData['selection'] = @{ Cancelled = $true }
+                        _GxRow 'info' $Mode.ToLower() 'cancelled (or no choices available)'
+                        $runAction = $false
+                    } else {
+                        switch ($Mode) {
+                            'Log' { $Branch = $selection }
+                            'Diff' { $Base = $selection }
+                            'Ignore' { $words = @($selection) }
+                            'Open' { $first = $selection }
+                        }
+                    }
+                }
+            }
+            if ($runAction) {
             switch ($Mode) {
                 'Status' { _GxStatus @{ Detail = $Detail } }
                 'Add' { _GxAdd @{ Paths = @($words) + @($Add); All = [bool]($All -or $AddAll); Tracked = [bool]$Tracked } }
@@ -5253,8 +5827,8 @@ function gx {
                 'Push'   { _GxPush $syncOpts }
                 'Pull'   { _GxPull $syncOpts }
                 'Sync'   { _GxSync $syncOpts }
-                'Branch' { _GxBranch @{ Delete = $Delete; Clean = [bool]$Clean; Force = [bool]$Force; All = [bool]$All } }
-                'Switch' { _GxSwitch @{ Name = $first; Create = [bool]$Create; Base = $Base; Remote = $Remote } }
+                'Branch' { _GxBranch @{ Delete = $Delete; Clean = [bool]$Clean; Force = [bool]$Force; All = [bool]$All; Live = [bool]$Live; Remote = $Remote; Filter = $first } }
+                'Switch' { _GxSwitch @{ Name = $first; Create = [bool]$Create; Base = $Base; Remote = $Remote; Live = [bool]$Live } }
                 'Rebase' { _GxRebase @{ Base = (_GxFirst $Base $first); Continue = [bool]$Continue; Abort = [bool]$Abort; Skip = [bool]$Skip
                                          Autostash = [bool]$Autostash; Interactive = [bool]$Interactive; UpdateRefs = [bool]$UpdateRefs } }
                 'Stage'  { _GxStage @{ Paths = @($words); All = [bool]$All; Tracked = [bool]$Tracked; Patch = [bool]$Patch; Intent = [bool]$Intent } }
@@ -5283,12 +5857,19 @@ function gx {
                     _GxDiff @{ Paths = $paths; Base = $Base; To = $To; Main = [bool]$Main; Staged = [bool]$Staged; Word = [bool]$Word
                                Stat = [bool]$Stat; NameOnly = [bool]$NameOnly; NoPager = [bool]$NoPager }
                 }
-                'Semver' { _GxSemver @{ MinorTypes = $MinorTypes; PatchTypes = $PatchTypes } }
+                'Semver' {
+                    if ($words.Count) { _GxRow 'fail' 'semver' 'unexpected arguments; use -TagSuffix, -Base, -MinorTypes or -PatchTypes (gx semver -Help)' }
+                    else { _GxSemver @{ TagSuffix = $TagSuffix; TagSuffixSpecified = $PSBoundParameters.ContainsKey('TagSuffix'); Base = $Base; MinorTypes = $MinorTypes; PatchTypes = $PatchTypes } }
+                }
+            }
             }
         }
         _GxTraceSummary
+        if ($script:GxDebug) { $script:GxData['debug'] = $script:GxDebugCommands.ToArray() }
     } finally {
         $script:GxTrace = $false           # never leave tracing on: tab completion runs git through the same wrapper
+        $script:GxDebug = $false
+        $script:GxInvocationActive = $false
     }
 
     $global:LASTEXITCODE = $(if ($script:GxOk) { 0 } else { 1 })
@@ -5303,7 +5884,9 @@ function gx {
         } else { $result }
     }
 }
+#endregion
 
+#region Script initialization and invocation
 # load ~/.gx.json (or $env:GX_CONFIG) over the defaults
 _GxLoadConfig
 
@@ -5323,3 +5906,4 @@ if ($MyInvocation.InvocationName -ne '.') {
     gx @PSBoundParameters
     exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 })
 }
+#endregion

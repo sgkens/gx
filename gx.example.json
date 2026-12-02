@@ -5,6 +5,7 @@
   "originType": "gitlab",
   "logCount": 25,
   "tokenHelperShell": "PowerShell",
+  "semver": { "tagSuffix": null },
 
   "identity": { "name": "Your Name", "email": "you@example.com" },
   "identities": {
@@ -35,5 +36,44 @@
     "templates": { "terraform": [".terraform/", "*.tfstate", "*.tfstate.*"] }
   },
 
-  "palette": { "label": 39, "ok": 114, "warn": 214, "err": 203, "dim": 244, "subject": 252, "body": 250, "modified": 216, "untracked": 151, "author": 117, "date": 109 }
+  "palette": {
+    "label": 39,
+    "ok": 114,
+    "warn": 214,
+    "err": 203,
+    "dim": 244,
+    "subject": 252,
+    "body": 250,
+    "modified": 216,
+    "untracked": 151,
+    "author": 117,
+    "date": 109,
+    "menu": {
+      "title": {
+        "color": 183,
+        "bold": true
+      },
+      "controls": {
+        "color": 117,
+        "bold": true
+      },
+      "label": {
+        "color": 252
+      },
+      "selected": {
+        "color": 151,
+        "bold": true
+      },
+      "description": {
+        "color": 244,
+        "italic": true
+      },
+      "hash": {
+        "color": 182
+      },
+      "border": {
+        "color": 60
+      }
+    }
+  }
 }

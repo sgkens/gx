@@ -4,13 +4,24 @@ All notable changes to `gx` are recorded in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Check staged blob sizes and scan added patch lines without relying on the working copy or the user's diff configuration.
+- Preserve branches when undo reaches a shallow history boundary and count merge commits along the first-parent history.
+- Honor the requested remote when switching to a remote branch, and treat explicit staging and unstaging paths literally.
+- Preserve other push destinations when removing credentials from a remote’s configured push URLs.
+
 ### Changed
 
+- Organize the standalone script into foldable regions and separate commit guard checks from the commit workflow.
 - Use pastel orange for tracked status paths and soft green for untracked paths, with matching commit summaries and separate status branch/commit accents.
 - Use soft cyan for log authors and muted teal for dates; expose the new accents through the shared palette.
 
 ### Added
 
+- Configurable `palette.menu` colour/bold/italic roles, with grey italic descriptions, pastel magenta ref hashes and bold pastel menu controls; short hashes appear in branch and ref selectors.
+- Explicit `-Live` / `-IT` selection for switch, branch, log refs, diff bases, ignore templates and browser destinations, using an embedded GX adaptation of Rivet's smenu with filtering, paging, display modes and resize handling.
+- A masked command writer enabled by PowerShell's `-Debug` common parameter, showing Git commands before their output and recording them in `Data.debug` without changing normal logs or command tracing.
 - Safe standalone `gx rebase [base]` workflows with default-branch resolution, autostash, interactive todo editing, ref updates, dry-run previews, structured output, and guided continue/skip/abort conflict recovery.
 - First-class `gx stage` and `gx unstage` workflows with literal path handling, tracked/all/intent-to-add modes, interactive patch selection, unborn-branch safety, dry-run previews, and structured index summaries.
 
