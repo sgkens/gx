@@ -6,6 +6,7 @@ All notable changes to `gx` are recorded in this file.
 
 ### Fixed
 
+- Reload user configuration before each command and let an explicit provider token setting replace a stale repository helper on setup.
 - Check staged blob sizes and scan added patch lines without relying on the working copy or the user's diff configuration.
 - Preserve branches when undo reaches a shallow history boundary and count merge commits along the first-parent history.
 - Honor the requested remote when switching to a remote branch, and treat explicit staging and unstaging paths literally.

@@ -218,6 +218,32 @@ Describe 'gx' {
             $script:GxConfig.LogCount | Should -Be 3
             $r.Data.config.Loaded | Should -BeTrue
         }
+        It 'uses an edited provider token variable over the old repo helper on the next setup' {
+            $env:GX_TEST_OLD_TOKEN = 'old-placeholder'
+            $env:GX_TEST_NEW_TOKEN = 'new-placeholder'
+            try {
+                Write-GxConfig @{ originType = 'github'; providers = @{ github = @{ tokenVar = 'GX_TEST_OLD_TOKEN' } } }
+                New-TestRepo 'token-config-refresh' -Commit | Out-Null
+                (gx setup -PassThru -Quiet).Ok | Should -BeTrue
+                (_GxHelperVar 'github.com') | Should -Be 'GX_TEST_OLD_TOKEN'
+
+                @{ originType = 'github'; providers = @{ github = @{ tokenVar = 'GX_TEST_NEW_TOKEN' } } } |
+                    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $env:GX_CONFIG
+                (gx setup -DryRun -PassThru -Quiet).Ok | Should -BeTrue
+                (_GxHelperVar 'github.com') | Should -Be 'GX_TEST_OLD_TOKEN'
+                (gx setup -PassThru -Quiet).Ok | Should -BeTrue
+                (_GxHelperVar 'github.com') | Should -Be 'GX_TEST_NEW_TOKEN'
+
+                $before = Get-Content -LiteralPath $env:GX_CONFIG -Raw
+                (gx setup -TokenVar GX_TEST_OLD_TOKEN -PassThru -Quiet).Ok | Should -BeTrue
+                (_GxHelperVar 'github.com') | Should -Be 'GX_TEST_OLD_TOKEN'
+                (gx config -TokenVar GX_TEST_OLD_TOKEN -PassThru -Quiet).Ok | Should -BeFalse
+                (Get-Content -LiteralPath $env:GX_CONFIG -Raw) | Should -BeExactly $before
+            } finally {
+                $env:GX_TEST_OLD_TOKEN = $null
+                $env:GX_TEST_NEW_TOKEN = $null
+            }
+        }
         It 'accepts a sh helper preference and rejects invalid settings' {
             Write-GxConfig @{ tokenHelperShell = 'Sh' }
             $script:GxConfig.TokenHelperShell | Should -Be 'Sh'
@@ -1814,6 +1840,23 @@ Describe 'gx' {
     }
 
     Describe 'clone and mirror' {
+        It 'uses an edited token variable for clone and records it in the new repo helper' {
+            $env:GX_TEST_CLONE_TOKEN = 'clone-placeholder'
+            try {
+                New-Linked 'clone-config-refresh' | Out-Null
+                Set-Location $script:Sandbox
+                Write-GxConfig @{ providers = @{ gitlab = @{ tokenVar = 'GX_TEST_UNSET_TOKEN' } } }
+                @{ providers = @{ gitlab = @{ tokenVar = 'GX_TEST_CLONE_TOKEN' } } } |
+                    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $env:GX_CONFIG
+                $target = Join-Path $script:Sandbox 'work/clone-config-target'
+                (gx clone clone-config-refresh -Dir $target -NoCd -PassThru -Quiet).Ok | Should -BeTrue
+                (git -C $target config --local --get-all credential.https://gitlab.com.helper) -join ' ' |
+                    Should -Match 'gx-token-var=GX_TEST_CLONE_TOKEN'
+            } finally {
+                Reset-GxConfig
+                $env:GX_TEST_CLONE_TOKEN = $null
+            }
+        }
         It 'clones a bare name into the configured namespace, sets up auth, stores no token' {
             New-Linked 'cl-src' | Out-Null
             Set-Location $script:Sandbox

@@ -672,7 +672,7 @@ gx setup [-Name repo] [-Namespace ns] [-Push] [options]
 | `-Server host[:port]`        | self-hosted server                                                                                |
 | `-Name / -Namespace / -User` | override what is resolved from the remote or folder                                               |
 | `-Remote name`               | configure a remote other than origin (e.g. upstream)                                              |
-| `-TokenVar VAR`              | env var holding the token (remembered from the existing helper)                                   |
+| `-TokenVar VAR`              | override the token environment variable for this setup                                            |
 | `-TokenStorage`              | Env (default: clean url + helper) \| Url (plaintext, opt-in) \| Manager (your credential manager) |
 | `-PushUrl url`               | separate push url; HTTP credentials require explicit `-TokenStorage Url`                          |
 | `-Push`                      | push -u afterwards                                                                                |
@@ -1119,9 +1119,9 @@ See [ShellDock usage and parameters](ShellDock.md) for `-Stream`, spinner frames
 [`gx.example.json`](gx.example.json); `gx config -Create` writes it, `gx config` shows the effective result and reports unknown
 keys and bad patterns, `gx doctor` reports an unreadable file. A broken file is ignored with a warning; it never stops gx.
 
-Configuration is loaded when the script is sourced or the module is imported. After editing the file, run
-`gx config -Reload` to apply it in the current session. `gx config -Create` writes an example, not a snapshot of
-all current settings. Tokens stay in environment variables; `providers.*.tokenVar` stores their names only.
+GX reads the config when it starts and before each command. Run `gx config` to check edits, or use the
+compatible `gx config -Reload` form. `gx config -Create` writes the example file. Tokens stay in environment
+variables. `providers.*.tokenVar` stores their names only.
 
 For example, a minimal user config can contain:
 
@@ -1139,6 +1139,10 @@ An explicit `gx setup -OriginType github` selects GitHub's configured server; ch
 requires `-Force`. `-Server` overrides the server, including self-hosted installations. Setup stores repository
 URLs and credential helpers in `.git/config`; it does not save command flags to the user config. There is no
 automatic per-repository `.gx.json` overlay; use `$env:GX_CONFIG` to select another user config file.
+
+When configuring an existing repository, `gx setup` checks `-TokenVar` first, then the provider's
+configured `tokenVar`, then the saved helper, then the built-in default. After changing the provider's
+variable, run `gx setup` in the existing repository to update its Git helper.
 
 `semver.tagSuffix` is a literal suffix, such as `"-release"`. Set it to `null`
 (the default) to keep automatic tag detection, or `""` to use stable tags only.
