@@ -223,10 +223,10 @@ function _GxDefaultConfig {
         )
     }
     Providers = @{
-        gitlab = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY' }
-        github = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY_FGAT_SGKENS' }
-        gitea  = @{ Server = $null;        TokenVar = 'GITEA_API_KEY'  }   # pass -Server
-        custom = @{ Server = $null;        TokenVar = $null            }   # pass -Server and -TokenVar
+        gitlab = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY'; TokenVarConfigured = $false }
+        github = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY_FGAT_SGKENS'; TokenVarConfigured = $false }
+        gitea  = @{ Server = $null; TokenVar = 'GITEA_API_KEY'; TokenVarConfigured = $false }
+        custom = @{ Server = $null; TokenVar = $null; TokenVarConfigured = $false }
     }
 }
 }
@@ -2123,7 +2123,9 @@ function _GxSetup {
     # accidentally installing its credentials on the existing provider's host.
     $keepExisting = $ex -and (-not $o.TypeBound -or $existingType -eq $type)
     $server = _GxFirst $o.Server $(if ($keepExisting) { $ex.Server } else { $prov.Server })
-    $tokenVar = _GxFirst $o.TokenVar (_GxHelperVar $server) $prov.TokenVar
+    $tokenVar = if ($o.TokenVar) { $o.TokenVar }
+                elseif ($prov.TokenVarConfigured) { $prov.TokenVar }
+                else { _GxFirst (_GxHelperVar $server) $prov.TokenVar }
     $user     = _GxFirst $o.User $env:GX_USER $script:GxConfig.User
     $ns       = _GxFirst $o.Namespace $(if ($ex) { $ex.Namespace }) $env:GX_NAMESPACE $script:GxConfig.Namespace $user
     $folder   = (Split-Path -Leaf $root).ToLower() -replace '\s+', '-'
@@ -2314,6 +2316,7 @@ function _GxClone {
     try {
         $o2 = $o.Clone()
         $o2.Name = $name; $o2.Namespace = $ns; $o2.Server = $server; $o2.Type = $type; $o2.TypeBound = $true
+        $o2.TokenVar = $tokenVar
         $o2.Push = $false; $o2.Force = $false
         _GxSetup $o2
         if (-not $o.NoCd) { _GxRow 'info' 'cwd' (Get-Location).Path }
@@ -2446,6 +2449,10 @@ function _GxAuthInfo {
     if ($P.HasToken) { return @('warn', 'PLAINTEXT token in URL  (gx setup migrates it to Env)') }
     $v = _GxHelperVar $P.Server
     if ($v) {
+        $provider = $script:GxConfig.Providers[(_GxInferType $P.Server 'custom')]
+        if ($provider.TokenVarConfigured -and $provider.TokenVar -cne $v) {
+            return @('warn', ('local helper uses $env:' + $v + '; run gx setup to use $env:' + $provider.TokenVar))
+        }
         if ([Environment]::GetEnvironmentVariable($v)) { return @('ok', ('env ($env:' + $v + ') set')) }
         return @('warn', ('env ($env:' + $v + ') NOT SET in this session'))
     }
@@ -4391,7 +4398,10 @@ function _GxLoadConfig {
                 $pv = $j.providers[$k]
                 if (-not $c.Providers.ContainsKey($k) -or $pv -isnot [hashtable]) { $st.Notes += "providers.$k ignored (built-ins: $($c.Providers.Keys -join ', '))"; continue }
                 if ($pv.server)   { $c.Providers[$k].Server = "$($pv.server)" }
-                if ($pv.tokenVar) { $c.Providers[$k].TokenVar = "$($pv.tokenVar)" }
+                if ($pv.tokenVar) {
+                    $c.Providers[$k].TokenVar = "$($pv.tokenVar)"
+                    $c.Providers[$k].TokenVarConfigured = $true
+                }
             }
         }
         if ($j.hosts -is [hashtable]) {
@@ -5053,7 +5063,6 @@ function _GxSweep {
 #region Config command
 function _GxConfigMode {
     param([hashtable]$o)
-    if ($o.Reload) { _GxLoadConfig }
     _GxHeader 'config' $script:GxConfigPath
     $st = $script:GxConfigState
     $c = $script:GxConfig
@@ -5061,7 +5070,7 @@ function _GxConfigMode {
         if ((Test-Path -LiteralPath $script:GxConfigPath) -and -not $o.Force) { _GxRow 'fail' 'config' "already exists: $($script:GxConfigPath)  (-Force to overwrite)"; return }
         if ($script:GxDry) { _GxRow 'dry' 'config' "would write $($script:GxConfigPath)"; return }
         _GxWriteText $script:GxConfigPath ($script:GxConfigExample.Replace("`r`n", "`n") + "`n")
-        _GxRow 'ok' 'config' "wrote an example to $($script:GxConfigPath) - edit it, then gx config -Reload to apply and check it"
+        _GxRow 'ok' 'config' "wrote an example to $($script:GxConfigPath) - edit it, then run gx config to check it"
         return
     }
     if ($st.Loaded) { _GxRow 'ok' 'file' "loaded: $($script:GxConfigPath)" }
@@ -5270,7 +5279,7 @@ $script:GxDocs = @{
         Options  = @(
             @('-OriginType t', 'gitlab | github | gitea | custom (default from config originType; inferred from an existing remote)'),
             @('-Server host[:port]', 'self-hosted server'), @('-Name / -Namespace / -User', 'override what is resolved from the remote or folder'),
-            @('-Remote name', 'configure a remote other than origin (e.g. upstream)'), @('-TokenVar VAR', 'env var holding the token (remembered from the existing helper)'),
+            @('-Remote name', 'configure a remote other than origin (e.g. upstream)'), @('-TokenVar VAR', 'override the token environment variable for this setup'),
             @('-TokenStorage', 'Env (default: clean url + helper) | Url (plaintext, opt-in) | Manager (your credential manager)'),
             @('-PushUrl url', 'separate push url'), @('-Push', 'push -u afterwards'), @('-Force', 'allow repointing a remote to a different host or repo'))
         Examples = @('gx setup', 'gx setup -Push', 'gx setup -Remote upstream -Namespace other -Name tool', 'gx setup -TokenStorage Url')
@@ -5719,6 +5728,9 @@ function gx {
         [string[]]$PatchTypes
     )
 
+    _GxLoadConfig
+    if (-not $PSBoundParameters.ContainsKey('OriginType')) { $OriginType = $script:GxConfig.OriginType }
+
     $script:GxDry      = [bool]$DryRun
     $script:GxQuiet    = [bool]($Quiet -or $Json)
     $script:GxNonInteractive = [bool]($Quiet -or $Json -or $PassThru)
@@ -5842,7 +5854,13 @@ function gx {
                     _GxOpen @{ What = $first; Print = [bool]$Print; Remote = $Remote; Type = $OriginType; TypeBound = $PSBoundParameters.ContainsKey('OriginType') }
                 }
                 'Ignore' { _GxIgnoreMode @{ Names = @($words); List = [bool]$List } }
-                'Config' { _GxConfigMode @{ Create = [bool]$Create; Reload = [bool]$Reload; Force = [bool]$Force } }
+                'Config' {
+                    if ($PSBoundParameters.ContainsKey('TokenVar')) {
+                        _GxRow 'fail' 'config' 'Edit providers.<provider>.tokenVar in the config file. -TokenVar applies to repository commands.'
+                    } else {
+                        _GxConfigMode @{ Create = [bool]$Create; Force = [bool]$Force }
+                    }
+                }
                 'Check'  { _GxCheck @{ Remote = $Remote } }
                 'Doctor' { _GxDoctor @{ Fix = [bool]$Fix; Force = [bool]$Force } }
                 'Sweep' {
