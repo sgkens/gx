@@ -23,6 +23,7 @@
         - [`gx branch`](#gx-branch)
         - [`gx switch`](#gx-switch)
         - [`gx rebase`](#gx-rebase)
+        - [`gx add`](#gx-add)
         - [`gx stage`](#gx-stage)
         - [`gx unstage`](#gx-unstage)
         - [`gx undo`](#gx-undo)
@@ -494,6 +495,19 @@ gx rebase -Continue
 ```
 
 Conflicts list each affected file and the exact continue, skip, and abort commands. Interactive rebases require a real terminal. For scripted `-Continue`, explicitly set `GIT_EDITOR` to a non-interactive command.
+
+#### `gx add`
+
+Add literal paths to the index using the same staging engine as `gx stage`.
+
+```powershell
+gx add src/app.ps1
+gx add -Add @('one.txt', 'two words.txt')
+gx add -All
+gx add -Tracked -DryRun
+```
+
+`-AddAll` is another spelling for `-All`. Use `-Tracked` for modifications and deletions of tracked files.
 
 #### `gx stage`
 

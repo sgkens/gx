@@ -38,6 +38,7 @@ All notable changes to `gx` are recorded in this file.
 - Native launcher tab completion uses the PowerShell script's parameter metadata without resolving `gx` again.
 - `gx setup -Force` honours an explicitly chosen provider and replaces old fetch and push overrides when changing repositories.
 - Setup establishes tracking for an untracked current branch, including before its first commit.
+- Restored `gx add` with literal paths, the legacy staging switches, and file completion.
 
 ### Changed
 

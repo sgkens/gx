@@ -1715,6 +1715,29 @@ Describe 'gx' {
             (git diff --cached --name-only) | Should -Contain 'one.txt'
             ((git status --porcelain) -join "`n") | Should -Match '\?\? two.txt'
         }
+        It 'restores gx add with positional paths, -Add, and literal wildcard characters' {
+            New-TestRepo 'add-restored' -Commit | Out-Null
+            Set-Content -LiteralPath '[a].txt' 'literal'
+            Set-Content -LiteralPath 'a.txt' 'wildcard match'
+            Set-Content -LiteralPath 'two words.txt' 'spaces'
+            $result = gx add '[a].txt' -Add 'two words.txt' -Quiet -PassThru
+            $result.Ok | Should -BeTrue
+            $result.Mode | Should -Be 'Add'
+            $result.Data.add.Paths | Should -Be @('[a].txt', 'two words.txt')
+            @(git diff --cached --name-only) | Should -Be @('[a].txt', 'two words.txt')
+        }
+        It 'restores -Tracked and -AddAll and previews without changing the index' {
+            New-TestRepo 'add-legacy-flags' -Commit | Out-Null
+            Add-Content readme.md 'tracked update'
+            Set-Content selected.txt 'new'
+            (gx add -Tracked -Quiet -PassThru).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -Be @('readme.md')
+            (gx add selected.txt -All -Quiet -PassThru).Ok | Should -BeFalse
+            (gx add -AddAll -DryRun -Quiet -PassThru).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -Be @('readme.md')
+            (gx add -AddAll -Quiet -PassThru).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -Be @('readme.md', 'selected.txt')
+        }
         It 'supports all, tracked-only and intent-to-add staging' {
             New-TestRepo 'st-modes' -Commit | Out-Null
             Add-Content readme.md tracked; Set-Content new.txt new
@@ -2688,6 +2711,12 @@ Describe 'gx' {
         It 'completes the mode through the registered completer' {
             $c = TabExpansion2 -inputScript 'gx sw' -cursorColumn 5
             ($c.CompletionMatches | ForEach-Object CompletionText) | Should -Contain 'Switch'
+        }
+        It 'completes paths with standalone add' {
+            New-TestRepo 'add-completion' -Commit | Out-Null
+            Set-Content selected.txt 'new'
+            (TabExpansion2 -InputScript 'gx add sele' -CursorColumn 11).CompletionMatches.CompletionText |
+                Should -Contain 'selected.txt'
         }
         It 'completes script parameters and ValidateSet values without loading gx first' {
             $output = & $script:Pwsh -NoLogo -NoProfile -Command @"
