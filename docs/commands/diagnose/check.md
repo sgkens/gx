@@ -30,3 +30,7 @@ gx check -Remote mirror
 ## Notes
 
 - Never prompts. On GitLab, "not found" may just mean the first push has not created the project yet.
+
+::: tip Terminal help
+Run `gx help check` or `gx check -Help` in your terminal for this reference, or `gx help diagnose` for all commands in this section.
+:::

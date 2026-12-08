@@ -32,3 +32,7 @@ gx mirror -Push -All
 ## Notes
 
 - The provider is inferred from the host. Same host as origin shares origin's credential helper.
+
+::: tip Terminal help
+Run `gx help mirror` or `gx mirror -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

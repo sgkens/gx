@@ -32,6 +32,20 @@ gx gitconfig set pull.ff -Value only
 gx gitconfig export -Scope Global -File git-settings.ps1
 ```
 
+## Additional Examples
+
+```powershell
+gx gitconfig get user.email -Scope Local -Json
+gx gitconfig set pull.ff -Value only -Scope Local
+gx gitconfig add safe.directory -Value /path/to/repo -Scope Global
+gx gitconfig unset pull.ff -Scope Local
+gx gitconfig export -Scope Local -File repo-settings.ps1
+```
+
 ## Notes
 
 - Set replaces existing values, add appends, and unset removes all values for the key.
+
+::: tip Terminal help
+Run `gx help gitconfig` or `gx gitconfig -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

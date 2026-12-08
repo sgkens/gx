@@ -36,3 +36,7 @@ gx config reload
 
 - The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.
 - The tui object configures every interactive GX panel; gradients affect border chrome, not command content.
+
+::: tip Terminal help
+Run `gx help config` or `gx config -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

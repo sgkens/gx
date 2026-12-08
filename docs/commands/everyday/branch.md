@@ -39,3 +39,7 @@ gx branch -Live
 
 - Never deletes the current or default branch.
 - Menus require a terminal and reject CI, -Quiet, -Json and -PassThru; Escape cancels. Tab cycles the display mode; type to filter.
+
+::: tip Terminal help
+Run `gx help branch` or `gx branch -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

@@ -22,7 +22,11 @@ foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
 
-    if ($readmeText -notmatch ("(?m)^#### ``gx " + [regex]::Escape($mode) + "``")) {
+    $sectionPattern = "(?ms)^#### ``gx " + [regex]::Escape($mode) + "``\r?\n(?<body>.*?)(?=^#{2,4} |\z)"
+    $readmeSection = $null
+    if ($readmeText -match $sectionPattern) {
+        $readmeSection = $Matches['body'].Trim()
+    } else {
         $missingReadme += $mode
     }
 
@@ -66,6 +70,26 @@ foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
         $lines.Add('```')
     }
 
+    if ($readmeSection) {
+        $extraExamples = [System.Collections.Generic.List[string]]::new()
+        foreach ($m in [regex]::Matches($readmeSection, '(?ms)```(?:powershell|bash)?\r?\n(.*?)\r?\n```')) {
+            foreach ($exLine in ($m.Groups[1].Value -split '\r?\n')) {
+                $trimmed = $exLine.Trim()
+                if ($trimmed -and ($doc.Examples -notcontains $trimmed) -and ($doc.Usage -notcontains $trimmed)) {
+                    $extraExamples.Add($exLine)
+                }
+            }
+        }
+        if ($extraExamples.Count) {
+            $lines.Add('')
+            $lines.Add('## Additional Examples')
+            $lines.Add('')
+            $lines.Add('```powershell')
+            foreach ($ex in $extraExamples) { $lines.Add($ex) }
+            $lines.Add('```')
+        }
+    }
+
     if ($doc.Notes -and $doc.Notes.Count) {
         $lines.Add('')
         $lines.Add('## Notes')
@@ -75,6 +99,11 @@ foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
             $lines.Add("- $safeNote")
         }
     }
+
+    $lines.Add('')
+    $lines.Add('::: tip Terminal help')
+    $lines.Add("Run ``gx help $mode`` or ``gx $mode -Help`` in your terminal for this reference, or ``gx help $group`` for all commands in this section.")
+    $lines.Add(':::')
 
     $outPath = [System.IO.Path]::Combine($dir, "$mode.md")
     [System.IO.File]::WriteAllText($outPath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))

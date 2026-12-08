@@ -35,3 +35,7 @@ gx init -Gitignore powershell -Readme -License MIT -Message "chore: init"
 ## Notes
 
 - -DryRun creates nothing.
+
+::: tip Terminal help
+Run `gx help init` or `gx init -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

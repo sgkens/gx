@@ -40,6 +40,18 @@ gx issue pull 42
 gx issue push -File gx-issue-42.md
 ```
 
+## Additional Examples
+
+```powershell
+gx issue list [-Label bug] [-Count 25]
+gx issue create -Title 'Feature request' -Body 'The requested behaviour' -Label feature -Assigned sgkens -Priority medium -DryRun
+gx issue create -File issue-draft.md
+```
+
 ## Notes
 
 - Supports GitHub, GitLab, Gitea, and Forgejo. Downloaded Markdown contains reusable JSON front matter.
+
+::: tip Terminal help
+Run `gx help issue` or `gx issue -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

@@ -33,3 +33,7 @@ gx clone https://gitlab.com/ns/repo.git
 ## Notes
 
 - A bare name uses your namespace. A token embedded in a URL you paste is not stored.
+
+::: tip Terminal help
+Run `gx help clone` or `gx clone -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

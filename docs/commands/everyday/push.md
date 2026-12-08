@@ -37,6 +37,18 @@ gx push -TagsOnly -Force -DryRun
 gx push -TagsOnly -Force
 ```
 
+## Additional Examples
+
+```powershell
+gx push -TagsOnly -Force -DryRun    # preview replacing remote tags from local tags
+gx push -TagsOnly -Force            # apply the replacement to origin
+gx push -TagsOnly -Force -Remote upstream
+```
+
 ## Notes
 
 - Failures are translated: auth, not found (with the push-to-create story per provider), permission, rejected, network.
+
+::: tip Terminal help
+Run `gx help push` or `gx push -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

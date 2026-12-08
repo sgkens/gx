@@ -41,3 +41,7 @@ gx diff -Live
 
 - The working-tree diff also lists new untracked files, which git diff never shows.
 - Menus require a terminal and reject CI, -Quiet, -Json and -PassThru; Escape cancels. Tab cycles the display mode; type to filter.
+
+::: tip Terminal help
+Run `gx help diff` or `gx diff -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

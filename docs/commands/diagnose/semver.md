@@ -34,6 +34,18 @@ gx semver -MinorTypes feat,docs -PatchTypes fix
 gx semver -Json | ConvertFrom-Json
 ```
 
+## Additional Examples
+
+```powershell
+gx semver                                          # next version, uses defaults
+gx semver -TagSuffix '-release'                     # select release-suffixed tags
+gx semver -TagSuffix ''                             # stable tags only, overriding config
+gx semver -Base v0.43.7-release                      # explicit baseline after a history rewrite
+gx semver -MinorTypes feat,docs -PatchTypes fix    # custom bump rules
+gx semver -PassThru                                # result object: Data.semver
+gx semver -Json | ConvertFrom-Json                 # machine-readable
+```
+
 ## Notes
 
 - Scans from the nearest reachable stable SemVer tag (vX.Y.Z or X.Y.Z) to HEAD.
@@ -42,3 +54,7 @@ gx semver -Json | ConvertFrom-Json
 - A suffix selects that release-tag family; without -Base, the tag must be reachable from HEAD.
 - One bump is applied per release regardless of how many commits of that type exist.
 - Result is stored in -PassThru Data.semver for scripting.
+
+::: tip Terminal help
+Run `gx help semver` or `gx semver -Help` in your terminal for this reference, or `gx help diagnose` for all commands in this section.
+:::

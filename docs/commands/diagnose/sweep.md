@@ -35,3 +35,7 @@ gx sweep -Depth 3
 ## Notes
 
 - -Fix never touches a repo whose env var is unset (it would stop working). Roots default to "roots" in the config.
+
+::: tip Terminal help
+Run `gx help sweep` or `gx sweep -Help` in your terminal for this reference, or `gx help diagnose` for all commands in this section.
+:::

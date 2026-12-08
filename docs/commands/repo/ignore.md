@@ -34,3 +34,7 @@ gx ignore -Live
 
 - Each block is marked "# gx:&lt;name&gt;" so re-running adds nothing twice. Warns about tracked files that now match.
 - Menus require a terminal and reject CI, -Quiet, -Json and -PassThru; Escape cancels. Tab cycles the display mode; type to filter.
+
+::: tip Terminal help
+Run `gx help ignore` or `gx ignore -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

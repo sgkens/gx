@@ -32,6 +32,7 @@ export default defineConfig({
     },
     nav: [
       { text: 'Getting Started', link: '/getting-started' },
+      { text: 'Workflows & Scripting', link: '/workflows' },
       { text: 'Configuration', link: '/configuration' },
       { text: 'Commands', link: '/commands/everyday/status' },
     ],
@@ -40,6 +41,7 @@ export default defineConfig({
         text: 'Start Here',
         items: [
           { text: 'Getting Started', link: '/getting-started' },
+          { text: 'Workflows & Scripting', link: '/workflows' },
           { text: 'Configuration & TUI', link: '/configuration' },
         ],
       },

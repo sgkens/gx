@@ -28,3 +28,7 @@ gx pull [-Rebase | -Merge] [-Autostash]
 gx pull
 gx pull -Rebase -Autostash
 ```
+
+::: tip Terminal help
+Run `gx help pull` or `gx pull -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

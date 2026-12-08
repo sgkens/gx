@@ -37,3 +37,7 @@ gx rebase -Continue
 
 - Without a base, gx uses the repository default branch. Conflicts list their files and the exact recovery commands.
 - For scripted -Continue, explicitly set GIT_EDITOR to a non-interactive editor command.
+
+::: tip Terminal help
+Run `gx help rebase` or `gx rebase -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

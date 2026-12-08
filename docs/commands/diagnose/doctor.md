@@ -31,3 +31,7 @@ gx doctor -Fix
 ## Notes
 
 - Prints token lengths, never values.
+
+::: tip Terminal help
+Run `gx help doctor` or `gx doctor -Help` in your terminal for this reference, or `gx help diagnose` for all commands in this section.
+:::

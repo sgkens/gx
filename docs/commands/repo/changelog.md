@@ -30,6 +30,16 @@ gx changelog -File CHANGELOG.md
 gx changelog -Base v0.1.0 -To v0.2.0
 ```
 
+## Additional Examples
+
+```powershell
+gx changelog -File CHANGELOG.md -Name v0.2.0
+```
+
 ## Notes
 
 - Groups breaking changes, feat, fix, perf, refactor, docs, and other commits.
+
+::: tip Terminal help
+Run `gx help changelog` or `gx changelog -Help` in your terminal for this reference, or `gx help repo` for all commands in this section.
+:::

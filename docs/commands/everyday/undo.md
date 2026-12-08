@@ -31,3 +31,7 @@ gx undo -Count 2
 ## Notes
 
 - Follows first-parent history and stops if a shallow boundary hides the required parent.
+
+::: tip Terminal help
+Run `gx help undo` or `gx undo -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

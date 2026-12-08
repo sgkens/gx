@@ -32,3 +32,7 @@ gx sync -Rebase -Push
 ## Notes
 
 - Reports local branches whose upstream was deleted (gx branch -Clean removes them). Exit code is 1 when diverged.
+
+::: tip Terminal help
+Run `gx help sync` or `gx sync -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

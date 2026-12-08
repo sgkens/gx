@@ -39,6 +39,16 @@ gx tag v2.0.0-release
 gx tag v2.0.0 -Annotation "The big one"
 ```
 
+## Additional Examples
+
+```powershell
+gx tag v2.0.1 -Annotation "Fixes the export workflow" -Push
+```
+
 ## Notes
 
 - The list ends with how many commits are unreleased since the last tag, which is your changelog starting point.
+
+::: tip Terminal help
+Run `gx help tag` or `gx tag -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

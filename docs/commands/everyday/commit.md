@@ -43,3 +43,7 @@ gx commit -Amend -Message "better wording"
 
 - The guard blocks .env files, keys, credentials files, files over 5 MB and token patterns, plus the literal value of your own token variables. It never prints what it matched.
 - Quote a message that contains # ; | & &gt; &lt; $ or a word that starts with - : PowerShell would otherwise cut it off.
+
+::: tip Terminal help
+Run `gx help commit` or `gx commit -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::

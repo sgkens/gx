@@ -34,6 +34,16 @@ gx stage new-file.ps1 -Intent
 gx stage src/app.ps1 -Patch
 ```
 
+## Additional Examples
+
+```powershell
+gx stage src/app.ps1 tests/app.Tests.ps1
+```
+
 ## Notes
 
 - Explicit paths are literal, including names with brackets or a leading dash.
+
+::: tip Terminal help
+Run `gx help stage` or `gx stage -Help` in your terminal for this reference, or `gx help everyday` for all commands in this section.
+:::
