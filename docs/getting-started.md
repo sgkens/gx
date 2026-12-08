@@ -10,6 +10,14 @@
 
 ::: code-group
 
+```powershell [Import-Module (Recommended)]
+Import-Module ./gx.psd1
+gx -Help
+
+# Or persist in your PowerShell profile:
+Add-Content $PROFILE 'Import-Module "$HOME/gx/gx.psd1"'
+```
+
 ```powershell [Dot-source]
 . ./gx.ps1
 gx -Help
