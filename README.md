@@ -143,7 +143,7 @@
              ☾ -Create ☽
 
  ░░░▌ Diagnose ░
-   check    does the token work, and does the repo exist? (git ls-remote, no API)
+   check    does the token work, and does the repo exist? (via git ls-remote)
              ☾ -Remote ☽
    doctor   versions, identity, credential helpers, token variables and a real credential test
              ☾ -Fix -Force ☽
@@ -671,7 +671,7 @@ gx open ci -Print
 gx open src/app.ps1
 ```
 
-> URLs are built from the remote URL for GitLab, GitHub and Gitea/Forgejo; no API calls. Map self-hosted hosts under "hosts" in the config.
+> URLs are built directly from the remote URL for GitLab, GitHub and Gitea/Forgejo (while `gx issue` and `gx mr` use provider APIs). Map self-hosted hosts under "hosts" in the config.
 
 ### repo setup
 
@@ -870,7 +870,7 @@ gx changelog -File CHANGELOG.md -Name v0.2.0
 
 #### `gx check`
 
-Does the token work, and does the repo exist? (git ls-remote, no API).
+Does the token work, and does the repo exist? (via `git ls-remote`).
 
 ```powershell
 gx check [-Remote r]

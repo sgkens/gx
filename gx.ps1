@@ -6766,7 +6766,7 @@ $script:GxDocs = @{
         Usage    = @('gx open [repo|mr|new|issues|ci|branch|commit|tags|releases|<file>] [-Print]')
         Options  = @(@('-Print', 'print the url only'), @('-Remote r', 'use another remote'), @('-OriginType t', 'override the detected host type'))
         Examples = @('gx open', 'gx open new', 'gx open ci -Print', 'gx open src/app.ps1')
-        Notes    = @('URLs are built from the remote URL for GitLab, GitHub and Gitea/Forgejo; no API calls. Map self-hosted hosts under "hosts" in the config.') }
+        Notes    = @('URLs are built directly from the remote URL for GitLab, GitHub and Gitea/Forgejo (while gx issue and gx mr use provider APIs). Map self-hosted hosts under "hosts" in the config.') }
     setup = @{ Group = 'repo'; Order = 1
         Summary  = 'origin (or another remote), push url and the env-reading credential helper'
         Usage    = @('gx setup [-Name repo] [-Namespace ns] [-Push] [options]')
@@ -6856,7 +6856,7 @@ $script:GxDocs = @{
         Examples = @('gx mr list', 'gx mr create -Title "feat: add list" -Base main', 'gx mr update 7 -Title "fix: CI"')
         Notes    = @('Supports GitLab, GitHub, Gitea, and Forgejo using the same provider tokens as gx issue.') }
     check = @{ Group = 'diagnose'; Order = 1
-        Summary  = 'does the token work, and does the repo exist? (git ls-remote, no API)'
+        Summary  = 'does the token work, and does the repo exist? (via git ls-remote)'
         Usage    = @('gx check [-Remote r]')
         Options  = @(,@('-Remote r', 'check one remote (default: all)'))
         Examples = @('gx check', 'gx check -Remote mirror')
