@@ -584,7 +584,7 @@ gx tag v2.0.0 -Message "The big one" -Push
 
 #### `gx log`
 
-Graph log with coloured hashes, refs and subjects, soft cyan authors and muted teal dates. Full detail adds indented message bodies with a separate colour. In an interactive terminal, the command panel precedes Git's output; Git handles the pager and displays the full log.
+Graph log with coloured hashes, refs and subjects, soft cyan authors and muted teal dates. Full detail adds indented message bodies with a separate colour. Interactive log lines wrap inside the panel when borders are visible, and Git handles paging for both framed and plain output.
 
 ```powershell
 gx log [paths] [options]
@@ -788,6 +788,7 @@ Show the effective configuration, or write an example config file.
 
 ```powershell
 gx config [-Reload]
+gx config reload
 gx config -Create [-Force]
 ```
 
@@ -801,7 +802,7 @@ gx config
 gx config -Create
 ```
 
-> The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.
+> The file overlays the defaults at the top of gx.ps1. Use `gx config reload` to reread edits in the current PowerShell session. The `pallete` spelling is accepted for existing files. Use `palette` in new files.
 
 ### diagnose
 
@@ -1171,7 +1172,7 @@ This setting affects `gx semver`; it does not rename tags or change `gx tag`.
 | `traceLog`                                | file that `-CommandTrace` appends to (same as `$env:GX_TRACE_LOG`)                                                             |
 | `gitignore`                               | `default` templates for `gx init`, and your own `templates`                                                                    |
 | `recommended`                             | the global git settings `gx doctor -Fix` applies (only where unset)                                                            |
-| `palette`                                 | 256-colour codes for ordinary output; `menu` contains live-menu colour and emphasis roles (see below)                         |
+| `palette`                                 | 256-colour codes for ordinary output (`label ok warn err dim mode hash subject body author date modified untracked`); `menu` contains live-menu colour and emphasis roles (see below) |
 | `tui`                                     | all interactive GX panels: `enabled`, `showBorder`, border style, padding, sizing, title alignment, palette roles, and chrome `gradient` |
 
 The file-status and log accents can be overridden independently: `palette.modified` defaults to `216`
@@ -1307,7 +1308,7 @@ Stated plainly, so you know what has and has not been exercised:
 - With `gx commit -Tracked`, the size guard measures files in the working tree. If a Git clean filter can expand a file, stage it first and run `gx commit` so the guard measures the resulting Git blob.
 - `gx sweep` runs repos one after another; on hundreds of repos it takes a while (`status` makes about 15 git calls and `doctor`
   about 20 - measured, not yet optimised).
-- `log` and `diff` stream native Git output with or without panels. Use `-NoPager` to bypass Git's pager.
+- `log` streams native Git output when borders are hidden or output is redirected. `diff` always streams native Git output. Use `-NoPager` to bypass Git's pager.
 - CI currently exercises Linux. Windows and macOS behavior still needs runners before claiming full cross-platform verification.
 
 ## Repository layout

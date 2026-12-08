@@ -1883,7 +1883,8 @@ function _GxTuiGlyphs {
 function _GxTuiRole {
     param([string]$Role, [string]$Text)
     if (-not $script:GxColorOn -or -not $Role -or $Role -eq 'none') { return $Text }
-    if ($script:GxConfig.Palette.ContainsKey($Role)) { return _GxC ([int]$script:GxConfig.Palette[$Role]) $Text }
+    $colour = $script:GxConfig.Palette[$Role]
+    if ($null -ne $colour) { return _GxC ([int]$colour) $Text }
     return $Text
 }
 
@@ -1946,10 +1947,47 @@ function _GxGradientLines {
     return $out.ToArray()
 }
 
+function _GxWrapPanelLine {
+    param([string]$Text, [int]$Width)
+    $esc = [char]27
+    $row = [System.Text.StringBuilder]::new()
+    $style = ''
+    $cells = 0
+    $sgr = [regex]'\G\x1B\[[0-9;]*m'
+    for ($offset = 0; $offset -lt $Text.Length;) {
+        $sequence = $sgr.Match($Text, $offset)
+        if ($sequence.Success) {
+            $value = $sequence.Value
+            $offset += $value.Length
+            if ($value -in @("$esc[0m", "$esc[m")) { $style = '' }
+            else { $style += $value }
+            [void]$row.Append($value)
+            continue
+        }
+        $value = [System.Globalization.StringInfo]::GetNextTextElement($Text, $offset)
+        $offset += $value.Length
+        if ($value -eq "`t") {
+            $size = [Math]::Min($Width, 8 - ($cells % 8))
+            $value = ' ' * $size
+        } else {
+            $size = if ($value.Length -eq 1 -and $value[0] -lt 128) { 1 }
+                    else { $Host.UI.RawUI.LengthInBufferCells($value) }
+        }
+        if ($cells + $size -gt $Width -and $cells) {
+            $row.ToString() + $(if ($style) { "$esc[0m" }) + (' ' * ($Width - $cells))
+            [void]$row.Clear().Append($style)
+            $cells = 0
+        }
+        [void]$row.Append($value)
+        $cells += $size
+    }
+    $row.ToString() + $(if ($style) { "$esc[0m" }) + (' ' * [Math]::Max(0, $Width - $cells))
+}
+
 function _GxPanelLines {
-    param([string[]]$Content, [string]$Title, [switch]$Gradient)
+    param([string[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap)
     $tui = $script:GxConfig.Tui
-    $terminalWidth = _GxTerminalWidth
+    $terminalWidth = _GxTerminalWidth -Minimum 20
     $width = if ($tui.Width -gt 0) { [int]$tui.Width } else { $terminalWidth }
     $width = [Math]::Min($width, $terminalWidth)
     if ($tui.MaxWidth -gt 0) { $width = [Math]::Min($width, [int]$tui.MaxWidth) }
@@ -1963,6 +2001,12 @@ function _GxPanelLines {
     foreach ($item in @($Content)) {
         foreach ($line in @("$item" -split '\r?\n', 0, 'RegexMatch')) {
             $masked = _GxMask $line
+            if ($Wrap) {
+                foreach ($wrapped in _GxWrapPanelLine -Text $masked -Width $contentWidth) {
+                    $rendered.Add((_GxTuiRole $tui.ContentRole $wrapped))
+                }
+                continue
+            }
             $clipped = if ((Get-ClapVisibleLength $masked) -gt $contentWidth) {
                 (Clap-TruncateAnsi $masked ([Math]::Max(0, $contentWidth - 1))) + '…' + $(if ($script:GxColorOn) { "$([char]27)[0m" } else { '' })
             } else { $masked }
@@ -2008,7 +2052,9 @@ function _GxPanelLines {
     $out = [System.Collections.Generic.List[string]]::new()
     $out.Add($top)
     for ($i = 0; $i -lt $rendered.Count; $i++) {
-        $line = Pad-AnsiString -Text $rendered[$i] -Width $contentWidth -Align Left -Truncate
+        $line = if ($Wrap) { $rendered[$i] } else {
+            Pad-AnsiString -Text $rendered[$i] -Width $contentWidth -Align Left -Truncate
+        }
         $body = $inset + $line + $inset
         if ($useGradient) { $out.Add($chrome[$i + 1].Replace($gap, $body)) }
         else { $out.Add($side + $body + $side) }
@@ -2018,8 +2064,25 @@ function _GxPanelLines {
 }
 
 function _GxWritePanel {
-    param([string[]]$Content, [string]$Title, [switch]$Gradient)
-    foreach ($line in @(_GxPanelLines -Content $Content -Title $Title -Gradient:$Gradient)) { Write-Host $line }
+    param([string[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap, [switch]$PageLog)
+    $lines = @(_GxPanelLines -Content $Content -Title $Title -Gradient:$Gradient -Wrap:$Wrap)
+    if ($PageLog) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $pager = & git config --get pager.log
+        $pagerArgs = @()
+        $enabled = 'true'
+        if ($LASTEXITCODE -eq 0) {
+            $enabled = & git config --type=bool --get pager.log 2>$null
+            if ($LASTEXITCODE -ne 0) { $pagerArgs += @('-c', "core.pager=$pager") }
+        }
+        if ($enabled -ne 'false') {
+            # Git starts its usual pager and the alias forwards the rendered frame to it.
+            $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $lines | & git @pagerArgs --paginate -c 'alias.gx-page=!cat' gx-page
+            return
+        }
+    }
+    foreach ($line in $lines) { Write-Host $line }
 }
 
 function _GxUseTuiPanel {
@@ -2039,24 +2102,24 @@ function _GxEmit {
 }
 
 function _GxFlushPanel {
-    param([switch]$IncludeEmpty)
+    param([switch]$IncludeEmpty, [switch]$Wrap, [switch]$PageLog)
     if ($null -eq $script:GxPanelBuffer) { return }
     $content = $script:GxPanelBuffer.ToArray()
     $title = $script:GxPanelTitle
     $script:GxPanelBuffer = $null
     if ($IncludeEmpty -or $content.Count) {
-        _GxWritePanel -Title $title -Content $content -Gradient
+        _GxWritePanel -Title $title -Content $content -Gradient -Wrap:$Wrap -PageLog:$PageLog
     }
 }
 
 function _GxTerminalWidth {
-    param([int]$Fallback = 120)
-    if ([Console]::IsOutputRedirected) { return [Math]::Min(240, [Math]::Max(60, $Fallback)) }
+    param([int]$Fallback = 120, [int]$Minimum = 60)
+    if ([Console]::IsOutputRedirected) { return [Math]::Min(240, [Math]::Max($Minimum, $Fallback)) }
     try {
         $width = [Console]::WindowWidth
-        if ($width -gt 0) { return [Math]::Min(240, [Math]::Max(60, $width)) }
+        if ($width -gt 0) { return [Math]::Min(240, [Math]::Max($Minimum, $width)) }
     } catch {}
-    return [Math]::Min(240, [Math]::Max(60, $Fallback))
+    return [Math]::Min(240, [Math]::Max($Minimum, $Fallback))
 }
 
 function _GxClipText {
@@ -2251,7 +2314,7 @@ function _GxGitOutputLine {
 
 function _GxGit {
     # Captured git call. -Mutating calls are printed instead of run under -DryRun.
-    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines)
+    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines, [switch]$PreserveSgr)
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false     # we read exit codes ourselves
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
@@ -2300,7 +2363,15 @@ function _GxGit {
         $code = $LASTEXITCODE
     }
     $sw.Stop()
-    $lines = @($raw | ForEach-Object { _GxGitOutputLine $_ })
+    $lines = @($raw | ForEach-Object {
+        if ($PreserveSgr) {
+            $t = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+            if ($t.Contains("`r")) { $t = ($t -split "`r" | Where-Object { $_ } | Select-Object -Last 1) }
+            if ($null -eq $t) { '' } else { $t -replace '\x1b\[[0-9;?]*[ -/]*(?!m)[@-~]', '' }
+        } else {
+            _GxGitOutputLine $_
+        }
+    })
     if ($script:GxTrace) { _GxTrace $ArgList $(if ($Mutating) { 'write' } else { 'read' }) $code $sw.ElapsedMilliseconds $lines }
     return [pscustomobject]@{ Ok = ($code -eq 0); Code = $code; Lines = $lines; Text = ($lines -join "`n") }
 }
@@ -4650,7 +4721,13 @@ function _GxLog {
     if ($paths.Count -eq 1)    { $a += @('--follow', '--', $paths[0]) }     # --follow: single file, graph omitted
     elseif ($paths.Count -gt 1) { $a += '--graph'; $a += '--'; $a += $paths }
     else                        { $a += '--graph' }
-    _GxGitLive $a
+    if ($null -ne $script:GxPanelBuffer -and $script:GxConfig.Tui.ShowBorder) {
+        $script:GxLogInPanel = $true
+        $result = _GxGit $a -PreserveSgr
+        if (-not $result.Ok) { $script:GxOk = $false }
+        foreach ($line in $result.Lines) { _GxEmit $line }
+        if (-not $result.Lines.Count -and $result.Ok) { _GxEmit '(no commits matched)' }
+    } else { _GxGitLive $a }
 }
 #endregion
 
@@ -4746,7 +4823,7 @@ function _GxLoadConfig {
     if ($j -isnot [hashtable]) { $st.Error = 'top level must be a JSON object'; Write-Warning "gx: ignoring $path - $($st.Error)"; return }
 
     try {
-        $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'providers', 'hosts',
+        $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'pallete', 'providers', 'hosts',
                  'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType', 'semver', 'tui'
         $st.Unknown = @($j.Keys | Where-Object { $known -notcontains $_ })
 
@@ -5838,9 +5915,9 @@ $script:GxDocs = @{
         Notes    = @('Each block is marked "# gx:<name>" so re-running adds nothing twice. Warns about tracked files that now match.') }
     config = @{ Group = 'repo'; Order = 6
         Summary  = 'show the effective configuration, or write an example config file'
-        Usage    = @('gx config [-Reload]', 'gx config -Create [-Force]')
+        Usage    = @('gx config [-Reload]', 'gx config [reload]', 'gx config -Create [-Force]')
         Options  = @(@('-Create', 'write ~/.gx.json (or $env:GX_CONFIG) with an example'), @('-Reload', 'reload the file and show the effective settings'))
-        Examples = @('gx config', 'gx config -Create', 'gx config -Reload')
+        Examples = @('gx config', 'gx config -Create', 'gx config -Reload', 'gx config reload')
         Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.',
                      'The tui object configures every interactive GX panel; gradients affect border chrome, not command content.') }
     check = @{ Group = 'diagnose'; Order = 1
@@ -6276,6 +6353,7 @@ function gx {
     $script:GxSecrets  = @()
     $script:GxPanelBuffer = $null
     $script:GxPanelTitle = ''
+    $script:GxLogInPanel = $false
     $script:GxTrace     = [bool]$CommandTrace
     $script:GxDebug = [bool]$PSBoundParameters['Debug']
     $script:GxDebugCommands = [System.Collections.Generic.List[object]]::new()
@@ -6285,13 +6363,14 @@ function gx {
     if ($CommandTrace) { $script:GxTraceLog = [System.Collections.Generic.List[object]]::new() }   # not `= if (...) { List }`: the pipeline would unroll an empty list to $null
     $script:GxTraceMode = $(if ($Mode) { $Mode } else { 'Status' })
     $script:GxJqPath = $(if ($Json) { _GxFindJq } else { $null })
+    $words = @($Target | Where-Object { $_ })
+    $first = if ($words.Count) { $words[0] } else { $null }
+    if ($Mode -eq 'Config' -and $first -eq 'reload' -and -not $Help -and -not $Create) { _GxLoadConfig }
     $names = @($script:GxConfig.Providers.Values | ForEach-Object { $_.TokenVar }) + @($TokenVar)
     foreach ($n in $names) {
         if ($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $script:GxSecrets += $v } }
     }
 
-    $words = @($Target | Where-Object { $_ })
-    $first = if ($words.Count) { $words[0] } else { $null }
     $paths = @(); if ($File) { $paths += $File }; $paths += $words
     $panelMode = if ($Help -or $Mode -eq 'Help') { 'help' } elseif ($Mode) { $Mode.ToLower() } else { 'status' }
     if (_GxUseTuiPanel) { _GxBeginPanel "gx $panelMode" }
@@ -6422,7 +6501,7 @@ function gx {
         _GxTraceSummary
         if ($script:GxDebug) { $script:GxData['debug'] = $script:GxDebugCommands.ToArray() }
     } finally {
-        _GxFlushPanel
+        _GxFlushPanel -Wrap:$script:GxLogInPanel -PageLog:($script:GxLogInPanel -and -not $NoPager)
         $script:GxPanelBuffer = $null
         $script:GxTrace = $false           # never leave tracing on: tab completion runs git through the same wrapper
         $script:GxDebug = $false

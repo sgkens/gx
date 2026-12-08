@@ -324,6 +324,23 @@ Describe 'gx' {
             Write-GxConfig @{ user = 'x'; usre = 'typo' }
             $script:GxConfigState.Unknown | Should -Contain 'usre'
         }
+        It 'reloads edited palette settings and understands the pallete spelling' {
+            Write-GxConfig @{ palette = @{ label = 20 } }
+            '{"pallete":{"label":42,"subject":75,"body":245,"author":81,"date":109,"modified":214,"untracked":244}}' |
+                Set-Content -LiteralPath $env:GX_CONFIG
+            gx config -Quiet | Out-Null
+            $script:GxConfig.Palette.label | Should -Be 20
+            $state = gx config reload -Quiet -PassThru
+            $state.Data.config.Loaded | Should -BeTrue
+            $state.Data.config.Unknown | Should -BeNullOrEmpty
+            $script:GxConfigState.Notes | Should -BeNullOrEmpty
+            $script:GxConfig.Palette.label | Should -Be 42
+            $script:GxConfig.Palette.subject | Should -Be 75
+            $script:GxConfig.Palette.untracked | Should -Be 244
+            '{"pallete":{"label":42},"palette":{"label":84}}' | Set-Content -LiteralPath $env:GX_CONFIG
+            gx config reload -Quiet | Out-Null
+            $script:GxConfig.Palette.label | Should -Be 84
+        }
         It 'survives invalid JSON (warns, keeps defaults)' {
             $path = Join-Path $script:Sandbox 'broken.json'; Set-Content $path '{ not json'
             $env:GX_CONFIG = $path
@@ -1774,6 +1791,8 @@ Describe 'gx' {
     }
 
     Describe 'log and diff' {
+        AfterEach { Reset-GxConfig }
+
         BeforeEach {
             New-TestRepo ('l-' + [guid]::NewGuid().ToString('N').Substring(0, 6)) -Commit | Out-Null
             Add-Commit 'a.txt' '1' 'feat: alpha thing'
@@ -1786,25 +1805,57 @@ Describe 'gx' {
             $o | Should -Match 'alpha thing'
             $o | Should -Match 'Beta thing'
         }
-        It 'frames interactive log metadata and preserves full commit lines on the output stream' {
+        It 'wraps the full commit subject inside the interactive log panel' {
             Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $false }
+            $script:GxConfig.Tui.Width = 40
             $subject = ('long-' * 40) + 'log-line-end'
             Add-Commit 'long.txt' 'text' $subject
             $output = @(& { gx log -NoPager -Count 1 } 6>&1)
-            $panel = ($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
-            $panel | Should -Match '(?m)^╭─ gx log\s+▸\s+main ─+╮$'
-            $panel | Should -Match '(?m)^╰─+╯$'
-            $panel | Should -Not -Match 'log-line-end'
-            ($output | Where-Object { $_ -is [string] }) -join "`n" | Should -Match ([regex]::Escape($subject))
+            $panel = @($output | ForEach-Object { $_.MessageData.ToString() })
+            $panel[0] | Should -Match '^╭─ gx log\s+▸\s+main ─+╮$'
+            $panel[-1] | Should -Match '^╰─+╯$'
+            foreach ($line in $panel) { $line.Length | Should -Be 40 }
+            ($panel[1..($panel.Count - 2)] | ForEach-Object { $_.Substring(2, 36) }) -join '' |
+                Should -Match ([regex]::Escape($subject))
         }
         It 'preserves native Git log colours in an interactive session' {
             Mock _GxUseTuiPanel { $true }
             Mock _GxUseColor { $true }
             $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
             $output = @(& { gx log -NoPager -Count 1 } 6>&1)
-            $commitLine = $output | Where-Object { $_ -is [string] -and $_ -match 'Merge side' }
+            $commitLine = $output | ForEach-Object { $_.MessageData.ToString() } | Where-Object { $_ -match 'Merge side' }
             $commitLine | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.hash)m"
-            $commitLine | Should -Not -Match "$([char]27)\[38;2;"
+            $commitLine | Should -Match '│.*Merge side.*│'
+        }
+        It 'applies the configured subject, author, date, and body colours to an interactive log' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $true }
+            Write-GxConfig @{ palette = @{ subject = 75; author = 81; date = 109; body = 245 } }
+            $esc = [char]27
+            $panel = ((& { gx log -Detail Full -NoPager -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $panel | Should -Match "$esc\[38;5;75mMerge side"
+            $panel | Should -Match "$esc\[38;5;81mTest User"
+            $panel | Should -Match "$esc\[38;5;109m\d"
+            $panel | Should -Match "$esc\[38;5;245m +author"
+        }
+        It 'streams the full log natively when borders are hidden' {
+            Mock _GxUseTuiPanel { $true }
+            $script:GxConfig.Tui.ShowBorder = $false
+            (gx log -NoPager -Count 1 | Out-String) | Should -Match 'Merge side'
+        }
+        It 'renders the log directly when Git disables the log pager' {
+            Mock _GxUseTuiPanel { $true }
+            git config pager.log false
+            $panel = ((& { gx log -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $panel | Should -Match '(?m)^│.*Merge side.*│$'
+        }
+        It 'sends the complete frame through Git paging when enabled' {
+            Mock _GxUseTuiPanel { $true }
+            $panel = gx log -Count 1 | Out-String
+            $panel | Should -Match '(?m)^╭─ gx log'
+            $panel | Should -Match '(?m)^│.*Merge side.*│$'
+            $panel | Should -Match '(?m)^╰─+╯$'
         }
         It 'preserves full diff lines on the output stream with panels enabled' {
             Mock _GxUseTuiPanel { $true }
@@ -2098,6 +2149,12 @@ Describe 'gx' {
 
     Describe 'TUI panels' {
         AfterEach { Reset-GxConfig; $script:GxColorOn = $false }
+
+        It 'wraps a wide character without splitting it and restores colour on continuation lines' {
+            $esc = [char]27
+            $rows = @(_GxWrapPanelLine -Text "${esc}[31mabc界de${esc}[0m" -Width 4)
+            $rows | Should -Be @("${esc}[31mabc${esc}[0m ", "${esc}[31m界de${esc}[0m")
+        }
 
         It 'renders a fixed-width rounded panel with an inset title and clipped content' {
             $script:GxConfig.Tui.Width = 40

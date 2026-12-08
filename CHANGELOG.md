@@ -29,6 +29,11 @@ All notable changes to `gx` are recorded in this file.
 - Rounded, titled panels across every interactive GX mode, with native Git log and diff output, ANSI-aware clipping of panel text, chrome-only tokenizer gradients, xterm-256 fallback, and validated `tui` JSON settings.
 - Gradient colours on all four panel edges, with two to six configurable colour steps and a setting to hide the frame.
 
+### Fixed
+
+- `gx config reload` rereads the file and recognises existing log and status palette settings, including configurations using the `pallete` spelling.
+- Interactive `gx log` wraps full lines inside the frame and honours Git's pager settings.
+
 ## 0.1.0
 
 ### Added
