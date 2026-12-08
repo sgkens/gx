@@ -60,7 +60,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                  'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                 'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Help')]
+                 'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Changelog', 'Mr', 'Help')]
     [string]$Mode,
 
     [Parameter(Position = 1, ValueFromRemainingArguments)]
@@ -144,6 +144,7 @@ param(
     [string]$Bump,
     [string]$Annotation,
     [switch]$Lightweight,
+    [switch]$SyncManifest,
 
     [switch]$Create,
     [switch]$Reload,
@@ -3315,10 +3316,47 @@ function _GxCommitGuard {
     return $true
 }
 
+function _GxCommitLivePrompt {
+    param([hashtable]$o)
+    $types = @($script:GxConfig.CommitTypes)
+    $type = $o.CommitType
+    if (-not $type) {
+        $chosen = Read-Host "Commit type ($($types -join '/')) [feat]"
+        $type = if ($chosen.Trim()) { $chosen.Trim() } else { 'feat' }
+    }
+    $scope = $o.Scope
+    if (-not $scope) {
+        $s = Read-Host 'Scope (optional)'
+        if ($s.Trim()) { $scope = $s.Trim() }
+    }
+    if (-not $type.EndsWith('!')) {
+        $brk = Read-Host 'Breaking change? (y/N)'
+        if ($brk -match '^(y|yes)$') { $type = "${type}!" }
+    }
+    $msg = $o.Message
+    if (-not $msg) {
+        $msg = (Read-Host 'Commit subject').Trim()
+    }
+    $body = $o.Body
+    if (-not $body) {
+        $b = Read-Host 'Body (optional)'
+        if ($b.Trim()) { $body = $b.Trim() }
+    }
+    return @{ CommitType = $type; Scope = $scope; Message = $msg; Body = $body }
+}
+
 function _GxCommit {
     param([hashtable]$o)
     _GxHeader 'commit' (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+
+    if ($o.Live) {
+        $prompted = _GxCommitLivePrompt $o
+        $o.CommitType = $prompted.CommitType
+        $o.Scope = $prompted.Scope
+        $o.Message = $prompted.Message
+        $o.Body = $prompted.Body
+    }
 
     # ---- message ------------------------------------------------------------
     $msg = $o.Message
@@ -4832,7 +4870,8 @@ Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterN
         '^(?i:help)$'   { $script:GxDocs.Keys | Sort-Object | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
         '^(?i:open)$'   { 'repo', 'mr', 'new', 'issues', 'ci', 'branch', 'commit', 'tags', 'releases' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
         '^(?i:gitconfig)$' { 'list', 'get', 'set', 'add', 'unset', 'export' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
-        '^(?i:issue)$' { 'create', 'pull' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
+        '^(?i:issue)$' { 'list', 'pull', 'open', 'create', 'push' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
+        '^(?i:mr)$'    { 'list', 'create', 'update' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
     }
 }
 
@@ -5482,6 +5521,35 @@ function _GxLatestSemverTag {
     return ($v | Sort-Object Major, Minor, Patch | Select-Object -Last 1)
 }
 
+function _GxSyncManifestVersion {
+    param([string]$TagName, [string]$Root)
+    if ($TagName -notmatch '^v?(\d+\.\d+\.\d+)') { return @() }
+    $ver = $Matches[1]
+    $updated = @()
+    $pkg = Join-Path $Root 'package.json'
+    if (Test-Path -LiteralPath $pkg -PathType Leaf) {
+        $raw = [System.IO.File]::ReadAllText($pkg)
+        if ($raw -match '("version"\s*:\s*")[^"]*(")') {
+            $next = [regex]::Replace($raw, '("version"\s*:\s*")[^"]*(")', "`${1}$ver`${2}", 1)
+            if ($next -cne $raw) {
+                if (-not $script:GxDry) { _GxWriteText $pkg $next }
+                $updated += 'package.json'
+            }
+        }
+    }
+    foreach ($psd in @(Get-ChildItem -LiteralPath $Root -Filter '*.psd1' -File -ErrorAction SilentlyContinue)) {
+        $raw = [System.IO.File]::ReadAllText($psd.FullName)
+        if ($raw -match "(?m)^(\s*ModuleVersion\s*=\s*')[^']*(')") {
+            $next = [regex]::Replace($raw, "(?m)^(\s*ModuleVersion\s*=\s*')[^']*(')", "`${1}$ver`${2}", 1)
+            if ($next -cne $raw) {
+                if (-not $script:GxDry) { _GxWriteText $psd.FullName $next }
+                $updated += $psd.Name
+            }
+        }
+    }
+    return $updated
+}
+
 function _GxTag {
     param([hashtable]$o)
     _GxHeader 'tag' (_GxCurrentBranch)
@@ -5565,6 +5633,13 @@ function _GxTag {
     if ($o.Push) {
         $ab = _GxAheadBehind
         if ($ab -and $ab.Ahead -gt 0 -and $ref -eq 'HEAD') { _GxRow 'info' 'note' "$($ab.Ahead) unpushed commit(s): pushing the tag sends the commits it needs, but not the branch (gx push)" }
+    }
+
+    if ($o.SyncManifest) {
+        $root = _GxInRepo
+        $synced = @(_GxSyncManifestVersion $name $root)
+        if ($synced.Count) { _GxRow $(if ($script:GxDry) { 'dry' } else { 'ok' }) 'manifest' "$name -> $($synced -join ', ')" }
+        else { _GxRow 'info' 'manifest' 'no package.json or *.psd1 ModuleVersion updated' }
     }
 
     $ta = @('tag')
@@ -6032,12 +6107,63 @@ function _GxIssueApi {
     }
 }
 
+function _GxOpenInEditor {
+    param([string]$Path)
+    $configured = _GxFirst $env:GX_EDITOR $env:VISUAL $env:EDITOR (_GxGit @('config', '--get', 'core.editor')).Text.Trim()
+    if (-not $configured) {
+        foreach ($candidate in 'code', 'nano', 'vi', 'notepad') {
+            if (Get-Command $candidate -ErrorAction SilentlyContinue) { $configured = $candidate; break }
+        }
+    }
+    if (-not $configured) { throw 'no editor configured; set $env:GX_EDITOR, $env:EDITOR, or git core.editor' }
+    $parts = @([System.Management.Automation.PSParser]::Tokenize($configured, [ref]$null) | ForEach-Object { $_.Content } | Where-Object { $_ })
+    if (-not $parts.Count) { throw 'no editor configured; set $env:GX_EDITOR, $env:EDITOR, or git core.editor' }
+    $exe = $parts[0]
+    $extra = if ($parts.Count -gt 1) { @($parts[1..($parts.Count - 1)]) } else { @() }
+    & $exe @extra $Path
+    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "editor '$exe' exited $LASTEXITCODE" }
+}
+
+function _GxNormalizeIssue {
+    param($Raw, [string]$Provider, $Repo)
+    $result = [ordered]@{
+        number     = if ($Provider -eq 'gitlab') { $Raw.iid } else { $Raw.number }
+        title      = $Raw.title
+        state      = $Raw.state
+        provider   = $Provider
+        repository = "$($Repo.Server)/$($Repo.Path)"
+        url        = _GxFirst $Raw.web_url $Raw.html_url
+        labels     = @($Raw.labels | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.name } } | Where-Object { $_ })
+        assigned   = @($Raw.assignees | ForEach-Object { _GxFirst $_.login $_.username } | Where-Object { $_ })
+    }
+    $priorityLabel = $result.labels | Where-Object { $_ -like 'priority:*' } | Select-Object -First 1
+    if ($priorityLabel) { $result['priority'] = $priorityLabel.Substring('priority:'.Length) }
+    return $result
+}
+
+function _GxParseIssueDraft {
+    param([string]$FilePath)
+    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FilePath)
+    $raw = [System.IO.File]::ReadAllText($resolved)
+    $meta = @{}
+    $body = $raw
+    if ($raw -match '(?s)\A---\r?\n(?<metadata>.*?)\r?\n---(?:\r?\n|\z)(?<body>.*)\z') {
+        $body = $Matches['body']
+        $meta = ConvertFrom-Json -InputObject $Matches['metadata'] -AsHashtable -ErrorAction Stop
+        if ($meta -isnot [hashtable]) { throw 'issue front matter must contain a JSON object' }
+    }
+    return @{ Path = $resolved; Meta = $meta; Body = $body }
+}
+
 function _GxIssueMode {
     param([hashtable]$o)
-    $action = (_GxFirst $o.Action 'pull').ToLowerInvariant()
+    $action = (_GxFirst $o.Action 'list').ToLowerInvariant()
     $remote = _GxFirst $o.Remote 'origin'
     _GxHeader 'issue' $remote
-    if ($action -notin 'create', 'pull') { _GxRow 'fail' 'issue' 'use issue create or issue pull <number>'; return }
+    if ($action -notin 'create', 'pull', 'list', 'open', 'push') {
+        _GxRow 'fail' 'issue' 'use issue list, issue pull <number>, issue open <number>, issue create, or issue push'
+        return
+    }
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     $repo = _GxParseUrl (_GxRemoteUrl $remote)
     if (-not $repo -or -not $repo.Namespace -or $repo.Server -notmatch '^[A-Za-z0-9.-]+(:\d+)?$') {
@@ -6053,30 +6179,42 @@ function _GxIssueMode {
     $number = 0L
     $destination = $null
     try {
-        if ($action -eq 'pull') {
+        if ($action -in 'pull', 'open') {
             if (-not [long]::TryParse($o.Number, [ref]$number) -or $number -le 0) { throw 'supply a positive issue number' }
             $destination = _GxFirst $o.File "gx-issue-$number.md"
-            if ((Test-Path -LiteralPath $destination) -and -not $o.Force) { throw "file already exists: $destination (use -Force to replace it)" }
+            if ($action -eq 'pull' -and (Test-Path -LiteralPath $destination) -and -not $o.Force) {
+                throw "file already exists: $destination (use -Force to replace it)"
+            }
+            if ($action -eq 'open' -and -not $script:GxDry -and -not (_GxCanPrompt)) {
+                throw 'interactive terminal required to open an issue in an editor'
+            }
         }
 
         $draft = @{}
         $draftBody = ''
-        if ($action -eq 'create' -and $o.File) {
-            $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($o.File)
-            $draftBody = [System.IO.File]::ReadAllText($file)
-            if ($draftBody -match '(?s)\A---\r?\n(?<metadata>.*?)\r?\n---(?:\r?\n|\z)(?<body>.*)\z') {
-                $draftBody = $Matches['body']
-                $draft = ConvertFrom-Json -InputObject $Matches['metadata'] -AsHashtable -ErrorAction Stop
-                if ($draft -isnot [hashtable]) { throw 'issue front matter must contain a JSON object' }
+        if ($action -eq 'push') {
+            $pushFile = _GxFirst $o.File $(if ($o.Number) { "gx-issue-$($o.Number).md" })
+            if (-not $pushFile) { throw 'supply -File <path> or an issue number to push' }
+            $parsed = _GxParseIssueDraft $pushFile
+            $draft = $parsed.Meta
+            $draftBody = $parsed.Body
+            $destination = $parsed.Path
+            $rawNum = _GxFirst $o.Number $(if ($draft.number) { [string]$draft.number })
+            if (-not [long]::TryParse($rawNum, [ref]$number) -or $number -le 0) {
+                throw 'supply a positive issue number or include "number" in the front matter'
             }
+        } elseif ($action -eq 'create' -and $o.File) {
+            $parsed = _GxParseIssueDraft $o.File
+            $draft = $parsed.Meta
+            $draftBody = $parsed.Body
         }
         $title = _GxFirst $o.Title $draft.title
         $body = if ($o.BodyBound) { $o.Body } else { $draftBody }
         $labels = if ($o.LabelBound) { @($o.Label) } else { @($draft.labels) }
         $assigned = if ($o.AssignedBound) { @($o.Assigned) } else { @($draft.assigned) }
         $priority = _GxFirst $o.Priority $draft.priority
-        if ($action -eq 'create') {
-            if (-not $title) { throw 'supply -Title or a title in the Markdown front matter' }
+        if ($action -in 'create', 'push') {
+            if ($action -eq 'create' -and -not $title) { throw 'supply -Title or a title in the Markdown front matter' }
             if ($priority -and $priority -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*$') { throw 'priority must be a single name such as medium' }
             if ($priority) {
                 $labels = @($labels | Where-Object { $_ -notlike 'priority:*' }) + "priority:$($priority.ToLowerInvariant())"
@@ -6090,6 +6228,13 @@ function _GxIssueMode {
         if ($script:GxDry) {
             $script:GxData['issue'] = @{ Action = $action; Provider = $provider; Repository = $repo.Path; Number = $number; Title = $title; Labels = $labels; Assigned = $assigned; File = $destination }
             _GxRow 'dry' $action "$($repo.Server)/$($repo.Path)"
+            return
+        }
+
+        if ($action -eq 'open' -and (Test-Path -LiteralPath $destination) -and -not $o.Force) {
+            _GxOpenInEditor $destination
+            $script:GxData['issue'] = @{ Action = 'open'; Number = $number; File = $destination }
+            _GxRow 'ok' "issue #$number" "opened $destination"
             return
         }
 
@@ -6125,11 +6270,35 @@ function _GxIssueMode {
                 $issueUri = "$api/repos/$encodedRepo/issues"
             }
         }
-        if ($action -eq 'create') {
-            $payload = @{ title = $title }
+        if ($action -eq 'list') {
+            $limit = if ($o.Count -gt 0) { $o.Count } else { 25 }
+            $query = switch ($provider) {
+                'gitlab' { "state=opened&per_page=$limit" + $(if ($o.LabelBound -and $labels.Count) { '&labels=' + [uri]::EscapeDataString(($labels -join ',')) } else { '' }) }
+                'github' { "state=open&per_page=$limit" + $(if ($o.LabelBound -and $labels.Count) { '&labels=' + [uri]::EscapeDataString(($labels -join ',')) } else { '' }) }
+                default  { "state=open&limit=$limit" + $(if ($o.LabelBound -and $labels.Count) { '&labels=' + [uri]::EscapeDataString(($labels -join ',')) } else { '' }) }
+            }
+            $rawIssues = @(_GxIssueApi "${issueUri}?${query}" $headers | Where-Object { $_ -and -not $_.pull_request })
+            $items = @($rawIssues | ForEach-Object { _GxNormalizeIssue $_ $provider $repo } | Where-Object { $_.number })
+            $script:GxData['issue'] = @{ Action = 'list'; Provider = $provider; Repository = "$($repo.Server)/$($repo.Path)"; Issues = $items }
+            if (-not $items.Count) { _GxRow 'info' 'issues' 'no open issues'; return }
+            $p = $script:GxConfig.Palette
+            $tw = _GxTerminalWidth
+            foreach ($item in $items) {
+                $tagText = if ($item.labels.Count) { ' [' + ($item.labels -join ', ') + ']' } else { '' }
+                $idStr = '#' + $item.number
+                $titleMax = [Math]::Max(16, $tw - 14 - $tagText.Length)
+                $titleStr = _GxClipText $item.title $titleMax
+                _GxEmit ('   ' + (_GxC $p.hash $idStr.PadRight(6)) + ' ' + $titleStr + (_GxC $p.dim $tagText))
+            }
+            _GxRow 'ok' 'issues' "$($items.Count) open issue(s)"
+            return
+        }
+        if ($action -in 'create', 'push') {
+            $payload = @{}
+            if ($title) { $payload.title = $title }
             if ($provider -eq 'gitlab') {
                 $payload.description = $body
-                if ($labels.Count) { $payload.labels = $labels -join ',' }
+                if ($labels.Count -or $action -eq 'push') { $payload.labels = $labels -join ',' }
                 if ($assigned.Count) {
                     $payload.assignee_ids = @(foreach ($name in $assigned) {
                         $user = _GxIssueApi "$api/users?username=$([uri]::EscapeDataString($name))" $headers |
@@ -6158,32 +6327,31 @@ function _GxIssueMode {
                     $missing = @($labels | Where-Object { -not $found.ContainsKey($_) })
                     if ($missing.Count) { throw "issue labels not found: $($missing -join ', ')" }
                     $payload.labels = @($labels | ForEach-Object { $found[$_] })
+                } elseif ($action -eq 'push') {
+                    $payload.labels = @()
                 }
             }
-            $issue = _GxIssueApi $issueUri $headers -Method Post -Payload $payload
+            if ($action -eq 'create') {
+                $issue = _GxIssueApi $issueUri $headers -Method Post -Payload $payload
+            } else {
+                $method = if ($provider -eq 'gitlab') { 'Put' } else { 'Patch' }
+                $issue = _GxIssueApi "$issueUri/$number" $headers -Method $method -Payload $payload
+            }
         } else {
             $issue = _GxIssueApi "$issueUri/$number" $headers
         }
         if ($issue.pull_request) { throw "number $number refers to a pull request" }
-        $result = [ordered]@{
-            number = if ($provider -eq 'gitlab') { $issue.iid } else { $issue.number }
-            title = $issue.title
-            state = $issue.state
-            provider = $provider
-            repository = "$($repo.Server)/$($repo.Path)"
-            url = _GxFirst $issue.web_url $issue.html_url
-            labels = @($issue.labels | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.name } } | Where-Object { $_ })
-            assigned = @($issue.assignees | ForEach-Object { _GxFirst $_.login $_.username } | Where-Object { $_ })
-        }
-        $priorityLabel = $result.labels | Where-Object { $_ -like 'priority:*' } | Select-Object -First 1
-        if ($priorityLabel) { $result['priority'] = $priorityLabel.Substring('priority:'.Length) }
+        $result = _GxNormalizeIssue $issue $provider $repo
         if (-not $result.number) { throw 'the provider returned no issue number' }
         $issueBody = if ($provider -eq 'gitlab') { $issue.description } else { $issue.body }
         $script:GxData['issue'] = @{ Issue = $result; Body = $issueBody; File = $destination }
-        if ($action -eq 'pull') {
+        if ($action -in 'pull', 'open') {
             $markdown = "---`n" + (ConvertTo-Json -InputObject $result -Depth 5 -EscapeHandling EscapeHtml) + "`n---`n" + $issueBody
-            _GxWriteOutputFile $destination $markdown $o.Force
+            _GxWriteOutputFile $destination $markdown ($o.Force -or $action -eq 'open')
             _GxRow 'ok' 'file' $destination
+            if ($action -eq 'open') {
+                _GxOpenInEditor $destination
+            }
         } else {
             $ignored = @($labels | Where-Object { $_ -notin $result.labels })
             $unassigned = @($assigned | Where-Object { $_ -notin $result.assigned })
@@ -6194,6 +6362,214 @@ function _GxIssueMode {
     } catch { _GxRow 'fail' 'issue' $_.Exception.Message }
 }
 
+#endregion
+
+#region Changelog and Merge Requests (Rivet ports)
+function _GxChangelog {
+    param([hashtable]$o)
+    _GxHeader 'changelog' (_GxCurrentBranch)
+    $root = _GxInRepo
+    if (-not $root) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+
+    $toRef = _GxFirst $o.To 'HEAD'
+    $fromRef = $o.Base
+    if (-not $fromRef) {
+        $near = _GxGit @('describe', '--tags', '--abbrev=0', $toRef)
+        if ($near.Ok -and $near.Lines.Count) { $fromRef = $near.Lines[0].Trim() }
+    }
+    $range = if ($fromRef) { "$fromRef..$toRef" } else { $toRef }
+    $lg = _GxGit @('log', '--format=%h|%s', $range)
+    if (-not $lg.Ok) { _GxRow 'fail' 'changelog' $lg.Text; return }
+
+    $sections = [ordered]@{
+        'Breaking Changes' = [System.Collections.Generic.List[string]]::new()
+        'Features'         = [System.Collections.Generic.List[string]]::new()
+        'Fixes'            = [System.Collections.Generic.List[string]]::new()
+        'Performance'      = [System.Collections.Generic.List[string]]::new()
+        'Refactors'        = [System.Collections.Generic.List[string]]::new()
+        'Documentation'    = [System.Collections.Generic.List[string]]::new()
+        'Other'            = [System.Collections.Generic.List[string]]::new()
+    }
+    $entries = @()
+    foreach ($line in @($lg.Lines | Where-Object { $_.Trim() })) {
+        $parts = $line -split '\|', 2
+        if ($parts.Count -lt 2) { continue }
+        $hash = $parts[0]; $subj = $parts[1]
+        $entry = "- $subj ($hash)"
+        if ($subj -match '^(?<type>[a-z]+)(?:\((?<scope>[^)]+)\))?(?<bang>!)?:\s*(?<desc>.+)$') {
+            $t = $Matches['type']; $bang = $Matches['bang']
+            if ($bang) { $sections['Breaking Changes'].Add($entry) }
+            switch ($t) {
+                'feat'     { $sections['Features'].Add($entry) }
+                'fix'      { $sections['Fixes'].Add($entry) }
+                'perf'     { $sections['Performance'].Add($entry) }
+                'refactor' { $sections['Refactors'].Add($entry) }
+                'docs'     { $sections['Documentation'].Add($entry) }
+                default    { $sections['Other'].Add($entry) }
+            }
+        } else {
+            $sections['Other'].Add($entry)
+        }
+        $entries += [pscustomobject]@{ Hash = $hash; Subject = $subj }
+    }
+
+    $heading = if ($o.Name) { $o.Name } elseif ($toRef -eq 'HEAD') { 'Unreleased' } else { $toRef }
+    $dateStr = (Get-Date).ToString('yyyy-MM-dd')
+    $md = [System.Collections.Generic.List[string]]::new()
+    $md.Add("## $heading ($dateStr)")
+    $md.Add('')
+    foreach ($sec in $sections.Keys) {
+        if (-not $sections[$sec].Count) { continue }
+        $md.Add("### $sec")
+        foreach ($item in $sections[$sec]) { $md.Add($item) }
+        $md.Add('')
+    }
+    $markdown = ($md -join "`n").TrimEnd() + "`n"
+    $script:GxData['changelog'] = @{ Range = $range; Heading = $heading; Count = $entries.Count; Markdown = $markdown; File = $o.File }
+
+    if (-not $entries.Count) { _GxRow 'info' 'changelog' "no commits in $range"; return }
+    _GxRow 'ok' 'changelog' "$($entries.Count) commit(s) in $range"
+    foreach ($line in ($md | Where-Object { $_ })) { _GxLine $line }
+
+    if ($o.File) {
+        $dest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($o.File)
+        if ($script:GxDry) { _GxRow 'dry' 'write' $dest; return }
+        if (Test-Path -LiteralPath $dest -PathType Leaf) {
+            $existing = [System.IO.File]::ReadAllText($dest)
+            if ($existing -match '(?m)^## ') {
+                $idx = $existing.IndexOf("`n## ")
+                if ($idx -ge 0) {
+                    $updated = $existing.Substring(0, $idx + 1) + $markdown + "`n" + $existing.Substring($idx + 1)
+                } else {
+                    $updated = $markdown + "`n" + $existing
+                }
+            } else {
+                $updated = $existing.TrimEnd() + "`n`n" + $markdown
+            }
+            _GxWriteText $dest $updated
+        } else {
+            _GxWriteText $dest ("# Changelog`n`n" + $markdown)
+        }
+        _GxRow 'ok' 'file' $dest
+    }
+}
+
+function _GxMrMode {
+    param([hashtable]$o)
+    $action = (_GxFirst $o.Action 'list').ToLowerInvariant()
+    $remote = _GxFirst $o.Remote 'origin'
+    _GxHeader 'mr' $remote
+    if ($action -notin 'list', 'create', 'update') {
+        _GxRow 'fail' 'mr' 'use mr list, mr create, or mr update <number>'
+        return
+    }
+    if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    $repo = _GxParseUrl (_GxRemoteUrl $remote)
+    if (-not $repo -or -not $repo.Namespace -or $repo.Server -notmatch '^[A-Za-z0-9.-]+(:\d+)?$') {
+        _GxRow 'fail' 'remote' "no hosted repository found for $remote"
+        return
+    }
+    $inferred = _GxInferType $repo.Server 'custom'
+    $provider = if ($o.TypeBound) { $o.Type } else { $inferred }
+    if ($provider -notin 'github', 'gitlab', 'gitea', 'forgejo') {
+        _GxRow 'fail' 'provider' "map $($repo.Server) under hosts in GX config or pass -OriginType for this remote"
+        return
+    }
+
+    try {
+        $sourceBranch = _GxCurrentBranch
+        $targetBranch = _GxFirst $o.Base (_GxDefaultBranch) 'main'
+        $number = 0L
+        if ($action -eq 'update') {
+            if (-not [long]::TryParse($o.Number, [ref]$number) -or $number -le 0) { throw 'supply a positive merge/pull request number' }
+        }
+        if ($action -eq 'create' -and -not $sourceBranch) { throw 'detached HEAD - switch to a branch before creating an MR/PR' }
+        $title = _GxFirst $o.Title $(if ($action -eq 'create') { (_GxGit @('log', '-1', '--format=%s')).Text.Trim() })
+        if ($action -eq 'create' -and -not $title) { throw 'supply -Title or make a commit first' }
+        $body = if ($o.BodyBound) { $o.Body } else { '' }
+
+        if ($script:GxDry) {
+            $script:GxData['mr'] = @{ Action = $action; Provider = $provider; Repository = $repo.Path; Source = $sourceBranch; Target = $targetBranch; Number = $number; Title = $title }
+            _GxRow 'dry' $action "$($repo.Server)/$($repo.Path)"
+            return
+        }
+
+        $sharedApi = $inferred -in 'gitea', 'forgejo' -and $provider -in 'gitea', 'forgejo'
+        $tokenProvider = if ($sharedApi) { $inferred } else { $provider }
+        $tokenVar = _GxFirst $o.TokenVar (_GxHelperVar $repo.Server) $script:GxConfig.Providers[$tokenProvider].TokenVar
+        if ($inferred -ne $provider -and -not $sharedApi -and -not $o.TokenVar) {
+            throw "map $($repo.Server) to $provider in GX config or choose -TokenVar for that host"
+        }
+        $token = [Environment]::GetEnvironmentVariable($tokenVar)
+        if (-not $token) { throw ('set $' + $tokenVar + " to an API token for $($repo.Server)") }
+        $script:GxSecrets += $token
+        $server = "https://$($repo.Server)"
+        $encodedRepo = ($repo.Path.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+        $headers = @{ Accept = 'application/json' }
+        switch ($provider) {
+            'gitlab' {
+                $headers['PRIVATE-TOKEN'] = $token
+                $api = "$server/api/v4"
+                $mrUri = "$api/projects/$([uri]::EscapeDataString($repo.Path))/merge_requests"
+            }
+            'github' {
+                $headers.Accept = 'application/vnd.github+json'
+                $headers.Authorization = "Bearer $token"
+                $api = if ($repo.Server -eq 'github.com') { 'https://api.github.com' } else { "$server/api/v3" }
+                $mrUri = "$api/repos/$encodedRepo/pulls"
+            }
+            default {
+                $headers.Authorization = "token $token"
+                $api = "$server/api/v1"
+                $mrUri = "$api/repos/$encodedRepo/pulls"
+            }
+        }
+
+        if ($action -eq 'list') {
+            $limit = if ($o.Count -gt 0) { $o.Count } else { 25 }
+            $query = if ($provider -eq 'gitlab') { "state=opened&per_page=$limit" } elseif ($provider -eq 'github') { "state=open&per_page=$limit" } else { "state=open&limit=$limit" }
+            $raw = @(_GxIssueApi "${mrUri}?${query}" $headers | Where-Object { $_ })
+            $items = @($raw | ForEach-Object {
+                [ordered]@{
+                    number = if ($provider -eq 'gitlab') { $_.iid } else { $_.number }
+                    title  = $_.title
+                    state  = $_.state
+                    source = if ($provider -eq 'gitlab') { $_.source_branch } else { $_.head.ref }
+                    target = if ($provider -eq 'gitlab') { $_.target_branch } else { $_.base.ref }
+                    url    = _GxFirst $_.web_url $_.html_url
+                }
+            })
+            $script:GxData['mr'] = @{ Action = 'list'; Provider = $provider; Repository = "$($repo.Server)/$($repo.Path)"; Items = $items }
+            if (-not $items.Count) { _GxRow 'info' 'mr' 'no open merge/pull requests'; return }
+            $p = $script:GxConfig.Palette
+            foreach ($item in $items) {
+                _GxEmit ('   ' + (_GxC $p.hash ('!' + $item.number).PadRight(6)) + ' ' + $item.title + ' ' + (_GxC $p.dim "($($item.source) -> $($item.target))"))
+            }
+            _GxRow 'ok' 'mr' "$($items.Count) open request(s)"
+            return
+        }
+
+        $payload = @{}
+        if ($title) { $payload.title = $title }
+        if ($provider -eq 'gitlab') {
+            if ($o.BodyBound) { $payload.description = $body }
+            if ($action -eq 'create') { $payload.source_branch = $sourceBranch; $payload.target_branch = $targetBranch }
+        } else {
+            if ($o.BodyBound) { $payload.body = $body }
+            if ($action -eq 'create') { $payload.head = $sourceBranch; $payload.base = $targetBranch }
+        }
+        $mr = if ($action -eq 'create') {
+            _GxIssueApi $mrUri $headers -Method Post -Payload $payload
+        } else {
+            $method = if ($provider -eq 'gitlab') { 'Put' } else { 'Patch' }
+            _GxIssueApi "$mrUri/$number" $headers -Method $method -Payload $payload
+        }
+        $num = if ($provider -eq 'gitlab') { $mr.iid } else { $mr.number }
+        $url = _GxFirst $mr.web_url $mr.html_url
+        $script:GxData['mr'] = @{ Action = $action; Number = $num; Title = $mr.title; Url = $url; Provider = $provider }
+        _GxRow 'ok' "mr #$num" (_GxFirst $url $mr.title)
+    } catch { _GxRow 'fail' 'mr' $_.Exception.Message }
+}
 #endregion
 
 #region Banner and help reference data
@@ -6287,10 +6663,11 @@ $script:GxDocs = @{
             @('-Push', 'push afterwards (-u origin <branch> when there is no upstream)'),
             @('-Force', 'with -Amend -Push: push with --force-with-lease'),
             @('-NoVerify / -Signoff', '--no-verify / -s'),
+            @('-Live / -IT', 'interactively prompt for Conventional Commit type, scope, breaking flag, subject, and body'),
             @('-NoGuard', 'skip the secrets and size guard for this commit'))
         Examples = @('gx commit fix the parser bug -Add src/parser.ps1', 'gx commit add cache -Type feat -Scope api -Body "TTL is 5m" -Add src/cache.ps1,tests/cache.Tests.ps1 -Push', 'gx commit -Amend -Message "better wording"')
         Notes    = @('The guard blocks .env files, keys, credentials files, files over 5 MB and token patterns, plus the literal value of your own token variables. It never prints what it matched.',
-                     'Quote a message that contains # ; | & > < $ or a word that starts with - : PowerShell would otherwise cut it off.') }
+                     'Quotes are mostly not needed (e.g. gx commit fix the parser bug); only quote a message that contains # ; | & > < $ or a word starting with -.') }
     push = @{ Group = 'everyday'; Order = 4
         Summary  = 'push with a commit preview; sets the upstream on a new branch'
         Usage    = @('gx push [-Remote r] [-Tags] [-Mr] [-CiSkip] [-Open] [-Force]', 'gx push -TagsOnly [-Force] [-Remote r] [-DryRun]')
@@ -6359,6 +6736,7 @@ $script:GxDocs = @{
             @('-Lightweight', 'lightweight tag instead of annotated'),
             @('-Base ref', 'tag a commit other than HEAD'),
             @('-Push', 'push the tag'),
+            @('-SyncManifest', 'sync package.json and *.psd1 ModuleVersion to the tagged semver'),
             @('-Force', 'move an existing tag; with -Delete -Push, delete it on the remote too'),
             @('-Count n', 'how many tags to list (0 = all)'))
         Examples = @('gx tag', 'gx tag -Bump minor -Push', 'gx tag v2.0.0-release', 'gx tag v2.0.0 -Annotation "The big one"')
@@ -6447,16 +6825,36 @@ $script:GxDocs = @{
         Examples = @('gx gitconfig list -Scope Global', 'gx gitconfig set pull.ff -Value only', 'gx gitconfig export -Scope Global -File git-settings.ps1')
         Notes = @('Set replaces existing values, add appends, and unset removes all values for the key.') }
     issue = @{ Group = 'everyday'; Order = 15
-        Summary = 'create or download issues on the selected remote'
-        Usage = @('gx issue create -Title title [-Body markdown] [-Label names] [-Assigned users] [-Priority name]',
-                  'gx issue create -File draft.md', 'gx issue pull <number> [-File gx-issue-<number>.md]')
+        Summary = 'list, open, create, pull, or push hosted issues'
+        Usage = @('gx issue list [-Label names] [-Count n]',
+                  'gx issue open <number> [-File path] [-Force]',
+                  'gx issue create -Title title [-Body markdown] [-Label names] [-Assigned users] [-Priority name]',
+                  'gx issue create -File draft.md', 'gx issue pull <number> [-File gx-issue-<number>.md]',
+                  'gx issue push [<number>] [-File path]')
         Options = @(@('-Remote name / -OriginType provider', 'choose the repository and issue provider'),
                     @('-TokenVar VAR', 'override the provider API token environment variable'),
-                    @('-Title / -Body / -Label / -Assigned', 'issue fields, or overrides for a Markdown draft'),
+                    @('-Title / -Body / -Label / -Assigned', 'issue fields, filters, or overrides for a Markdown draft'),
                     @('-Priority name', 'attach a label such as priority:medium'),
-                    @('-File path / -Force / -DryRun', 'read a draft or download an issue with optional overwrite or preview'))
-        Examples = @("gx issue create -Title 'Feature request' -Label feature -Assigned sgkens -Priority medium", 'gx issue pull 42')
+                    @('-Count n', 'maximum issues to list (default 25)'),
+                    @('-File path / -Force / -DryRun', 'read, write, or open a local Markdown issue file'))
+        Examples = @('gx issue list', 'gx issue open 42', "gx issue create -Title 'Feature request' -Label feature -Assigned sgkens -Priority medium", 'gx issue pull 42', 'gx issue push -File gx-issue-42.md')
         Notes = @('Supports GitHub, GitLab, Gitea, and Forgejo. Downloaded Markdown contains reusable JSON front matter.') }
+    changelog = @{ Group = 'repo'; Order = 8
+        Summary  = 'generate or prepend Conventional Commit release notes'
+        Usage    = @('gx changelog [-Base ref] [-To ref] [-File CHANGELOG.md] [-DryRun]')
+        Options  = @(@('-Base / -To', 'commit or tag range (default: latest tag..HEAD)'),
+                     @('-Name heading', 'section heading (default: Unreleased or -To)'),
+                     @('-File path', 'write or prepend the section to a changelog file'))
+        Examples = @('gx changelog', 'gx changelog -File CHANGELOG.md', 'gx changelog -Base v0.1.0 -To v0.2.0')
+        Notes    = @('Groups breaking changes, feat, fix, perf, refactor, docs, and other commits.') }
+    mr = @{ Group = 'everyday'; Order = 16
+        Summary  = 'list, create, or update hosted merge/pull requests'
+        Usage    = @('gx mr list [-Count n]', 'gx mr create [-Title text] [-Body text] [-Base branch]', 'gx mr update <number> [-Title text] [-Body text]')
+        Options  = @(@('-Remote name / -OriginType provider', 'choose the repository and provider'),
+                     @('-Base branch', 'target branch (default: repository default branch)'),
+                     @('-Title / -Body / -TokenVar / -DryRun', 'request fields, token override, or preview'))
+        Examples = @('gx mr list', 'gx mr create -Title "feat: add list" -Base main', 'gx mr update 7 -Title "fix: CI"')
+        Notes    = @('Supports GitLab, GitHub, Gitea, and Forgejo using the same provider tokens as gx issue.') }
     check = @{ Group = 'diagnose'; Order = 1
         Summary  = 'does the token work, and does the repo exist? (git ls-remote, no API)'
         Usage    = @('gx check [-Remote r]')
@@ -6618,8 +7016,38 @@ function _GxModeHelp {
     param([string]$Name)
     $p = $script:GxConfig.Palette
     $key = "$Name".ToLower()
+    $sectionGroup = switch ($key) {
+        'everyday'   { @('everyday', 'everyday') }
+        'repo'       { @('repo', 'repo setup') }
+        'reposetup'  { @('repo', 'repo setup') }
+        'diagnose'   { @('diagnose', 'diagnose') }
+        'everywhere' { @('everywhere', 'everywhere') }
+        default      { $null }
+    }
+    if ($sectionGroup) {
+        if ($null -ne $script:GxPanelBuffer) { $script:GxPanelTitle = "gx help  ▸  $($sectionGroup[1])" }
+        _GxEmit ''
+        _GxEmitHelpGroup $sectionGroup[1]
+        if ($sectionGroup[0] -eq 'everywhere') {
+            foreach ($o in $script:GxCommon) { _GxEmit (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
+        } else {
+            $terminalWidth = _GxTerminalWidth
+            $modes = @($script:GxDocs.Keys | Where-Object { $script:GxDocs[$_].Group -eq $sectionGroup[0] } | Sort-Object { $script:GxDocs[$_].Order })
+            foreach ($m in $modes) {
+                $summary = _GxClipText $script:GxDocs[$m].Summary ([Math]::Max(12, $terminalWidth - 13))
+                _GxEmit (Clap -Strings '  ', (_GxC $p.mode $m), $summary -Width 0, 8, 0 -Separator ' ')
+                $hint = _GxModeOptionHint $script:GxDocs[$m] ([Math]::Max(12, $terminalWidth - 13))
+                if ($hint) {
+                    $hintDisplay = (_GxC $p.mode '☾') + ' ' + (_GxC $p.dim (_GxItalic $hint)) + ' ' + (_GxC $p.mode '☽')
+                    _GxEmit ('             ' + $hintDisplay)
+                }
+            }
+        }
+        _GxEmit ''
+        return
+    }
     if (-not $script:GxDocs.ContainsKey($key)) {
-        _GxRow 'fail' 'help' "no such mode: $Name  (modes: $((@($script:GxDocs.Keys) | Sort-Object) -join ', '))"
+        _GxRow 'fail' 'help' "no such mode or section: $Name  (modes: $((@($script:GxDocs.Keys) | Sort-Object) -join ', '); sections: everyday, repo, diagnose, everywhere)"
         return
     }
     $d = $script:GxDocs[$key]
@@ -6755,7 +7183,7 @@ function gx {
         [Parameter(Position = 0)]
         [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                      'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                     'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Help')]
+                     'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Changelog', 'Mr', 'Help')]
         [string]$Mode,
 
         # Remaining words: Add = paths | Commit = the message (no quotes needed) | Log/Diff = paths | Clone = repo | Mirror = url
@@ -6847,6 +7275,7 @@ function gx {
         [string]$Bump,
         [string]$Annotation,
         [switch]$Lightweight,
+        [switch]$SyncManifest,
 
         # branch / switch / open / config / ignore
         [switch]$Create,
@@ -6947,7 +7376,7 @@ function gx {
         elseif (-not (Get-Command git -ErrorAction SilentlyContinue)) { _GxRow 'fail' 'git' 'git not found on PATH' }
         elseif ($TagsOnly -and $Mode -ne 'Push') { _GxRow 'fail' 'tags' '-TagsOnly is supported by gx push' }
         elseif ($TagsOnly -and $words.Count) { _GxRow 'fail' 'tags' '-TagsOnly pushes all local tags; unexpected arguments (gx push -Help)' }
-        elseif ($Live -and $Mode -notin 'Switch', 'Branch', 'Log', 'Diff', 'Ignore', 'Open') { _GxRow 'fail' 'live' '-Live supports switch, branch, log, diff, ignore and open' }
+        elseif ($Live -and $Mode -notin 'Switch', 'Branch', 'Log', 'Diff', 'Ignore', 'Open', 'Commit') { _GxRow 'fail' 'live' '-Live supports switch, branch, log, diff, ignore, open, and commit' }
         elseif ($Live -and -not (_GxCanPrompt)) { _GxRow 'fail' 'live' '-Live requires an interactive terminal without CI, -Quiet, -Json or -PassThru' }
         elseif ($Live -and (($Mode -eq 'Branch' -and ($Delete -or $Clean)) -or
             ($Mode -eq 'Switch' -and ($Create -or $Base)) -or ($Mode -eq 'Log' -and ($All -or $Branch)) -or
@@ -6958,7 +7387,7 @@ function gx {
         else {
             if (-not $Mode) { $Mode = 'Status' }
             $runAction = $true
-            if ($Live -and $Mode -notin 'Branch', 'Switch') {
+            if ($Live -and $Mode -notin 'Branch', 'Switch', 'Commit') {
                 if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; $runAction = $false }
                 else {
                     $selection = _GxLiveSelection -Mode $Mode -Filter $(if ($Mode -in 'Ignore', 'Open') { $first } else { '' })
@@ -7000,7 +7429,7 @@ function gx {
                 'Commit' {
                     _GxCommit @{ Message = (_GxFirst $Message ($words -join ' ')); Body = $Body; CommitType = $Type; Scope = $Scope
                                  Add = @($Add); AddAll = [bool]$AddAll; Tracked = [bool]$Tracked; Amend = [bool]$Amend; Push = [bool]$Push; Force = [bool]$Force
-                                 NoVerify = [bool]$NoVerify; Signoff = [bool]$Signoff; NoGuard = [bool]$NoGuard }
+                                 NoVerify = [bool]$NoVerify; Signoff = [bool]$Signoff; NoGuard = [bool]$NoGuard; Live = [bool]$Live }
                 }
                 'Push'   { _GxPush $syncOpts }
                 'Pull'   { _GxPull $syncOpts }
@@ -7018,7 +7447,7 @@ function gx {
                 'Undo'   { _GxUndo @{ Count = $Count; Force = [bool]$Force } }
                 'Tag' {
                     _GxTag @{ Name = $first; Bump = $Bump; Message = $Message; Annotation = $Annotation; Lightweight = [bool]$Lightweight; Base = $Base; Push = [bool]$Push
-                              Force = [bool]$Force; Delete = $Delete; Remote = $Remote; Count = $Count }
+                              Force = [bool]$Force; Delete = $Delete; Remote = $Remote; Count = $Count; SyncManifest = [bool]$SyncManifest }
                 }
                 'Open' {
                     _GxOpen @{ What = $first; Print = [bool]$Print; Remote = $Remote; Type = $OriginType; TypeBound = $PSBoundParameters.ContainsKey('OriginType') }
@@ -7045,7 +7474,18 @@ function gx {
                         Title = $Title; Body = $Body; BodyBound = $PSBoundParameters.ContainsKey('Body')
                         Label = $Label; LabelBound = $PSBoundParameters.ContainsKey('Label')
                         Assigned = $Assigned; AssignedBound = $PSBoundParameters.ContainsKey('Assigned')
-                        Priority = $Priority; File = $File; Force = [bool]$Force
+                        Priority = $Priority; File = $File; Force = [bool]$Force; Count = $Count
+                    }
+                }
+                'Changelog' {
+                    _GxChangelog @{ Base = $Base; To = $To; Name = $Name; File = $File }
+                }
+                'Mr' {
+                    _GxMrMode @{
+                        Action = $first; Number = $words[1]; Remote = $Remote; Type = $OriginType
+                        TypeBound = $PSBoundParameters.ContainsKey('OriginType'); TokenVar = $TokenVar
+                        Title = $Title; Body = $Body; BodyBound = $PSBoundParameters.ContainsKey('Body')
+                        Base = $Base; Count = $Count
                     }
                 }
                 'Check'  { _GxCheck @{ Remote = $Remote } }

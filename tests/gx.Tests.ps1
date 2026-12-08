@@ -901,6 +901,132 @@ Describe 'gx' {
             $draft.Data.issue.Assigned | Should -Contain 'sgkens'
             Should -Invoke _GxIssueApi -Exactly -Times 1
         }
+        It 'lists open issues with IDs, titles, and labels while skipping pull requests' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                @(
+                    @{ number = 7; title = 'Fix parser'; state = 'open'; html_url = 'https://github.com/owner/repo/issues/7'; labels = @(@{ name = 'bug' }, @{ name = 'priority:high' }); assignees = @() },
+                    @{ number = 8; title = 'PR item'; state = 'open'; pull_request = @{ url = 'https://api.github.com/repos/owner/repo/pulls/8' }; labels = @(); assignees = @() },
+                    @{ number = 9; title = 'Add list'; state = 'open'; html_url = 'https://github.com/owner/repo/issues/9'; labels = @(@{ name = 'feature' }); assignees = @(@{ login = 'sgkens' }) }
+                )
+            }
+            $r = gx issue list -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Action | Should -Be 'list'
+            $r.Data.issue.Issues.Count | Should -Be 2
+            $r.Data.issue.Issues[0].number | Should -Be 7
+            $r.Data.issue.Issues[0].labels | Should -Contain 'bug'
+            $r.Data.issue.Issues[1].number | Should -Be 9
+        }
+        It 'opens a downloaded or pulled issue in the configured editor and refuses non-interactive sessions' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                @{ number = 15; title = 'Editor test'; body = 'Issue body'; state = 'open'
+                   html_url = 'https://github.com/owner/repo/issues/15'; labels = @(@{ name = 'docs' }); assignees = @() }
+            }
+            Mock _GxCanPrompt { $false }
+            (gx issue open 15 -Quiet -PassThru).Ok | Should -BeFalse
+
+            Mock _GxCanPrompt { $true }
+            Mock _GxOpenInEditor { }
+            $r = gx issue open 15 -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            Test-Path gx-issue-15.md | Should -BeTrue
+            Should -Invoke _GxOpenInEditor -Exactly -Times 1
+            Should -Invoke _GxIssueApi -Exactly -Times 1
+
+            $r2 = gx issue open 15 -Quiet -PassThru
+            $r2.Ok | Should -BeTrue
+            Should -Invoke _GxOpenInEditor -Exactly -Times 2
+            Should -Invoke _GxIssueApi -Exactly -Times 1
+        }
+        It 'pushes edited local Markdown front matter and body back to the provider' {
+            git remote add origin https://gitlab.com/group/sub/repo.git
+            @"
+---
+{
+  "number": 21,
+  "title": "Updated title",
+  "labels": ["bug", "triage"]
+}
+---
+Updated body content
+"@ | Set-Content gx-issue-21.md
+            Mock _GxIssueApi {
+                @{ iid = 21; title = $Payload.title; description = $Payload.description; state = 'opened'
+                   web_url = 'https://gitlab.com/group/sub/repo/-/issues/21'; labels = @('bug', 'triage'); assignees = @() }
+            }
+            $r = gx issue push -File gx-issue-21.md -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.number | Should -Be 21
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Put' -and $Uri -eq 'https://gitlab.com/api/v4/projects/group%2Fsub%2Frepo/issues/21' -and
+                $Payload.title -eq 'Updated title' -and $Payload.labels -eq 'bug,triage' -and $Payload.description -match 'Updated body content'
+            }
+        }
+    }
+
+    Describe 'rivet workflows (changelog, mr, commit -Live, sync-manifest)' {
+        BeforeEach {
+            New-TestRepo ('rivet-' + [guid]::NewGuid().ToString('N').Substring(0, 6)) -Commit | Out-Null
+            $env:GX_TEST_FORGE_TOKEN = 'synthetic-mr-token'
+        }
+        AfterEach {
+            Remove-Item Env:GX_TEST_FORGE_TOKEN -ErrorAction SilentlyContinue
+            Reset-GxConfig
+        }
+        It 'generates and prepends Conventional Commit changelog sections' {
+            Add-Commit 'a.txt' '1' 'feat(cli): add changelog'
+            Add-Commit 'b.txt' '2' 'fix: handle empty tag'
+            $r = gx changelog -File CHANGELOG.md -Name 'v0.2.0' -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.changelog.Count | Should -BeGreaterOrEqual 2
+            $r.Data.changelog.Markdown | Should -Match '### Features'
+            $r.Data.changelog.Markdown | Should -Match '### Fixes'
+            Get-Content CHANGELOG.md -Raw | Should -Match '## v0\.2\.0'
+        }
+        It 'lists and creates merge/pull requests via provider API' {
+            git remote add origin https://github.com/owner/repo.git
+            git checkout -qb feat/api-mr
+            Add-Commit 'mr.txt' '1' 'feat: api mr'
+            Mock _GxIssueApi {
+                if ($Method -eq 'Post') {
+                    @{ number = 77; title = $Payload.title; html_url = 'https://github.com/owner/repo/pull/77' }
+                } else {
+                    @(@{ number = 10; title = 'Existing PR'; state = 'open'; head = @{ ref = 'feat/x' }; base = @{ ref = 'main' }; html_url = 'https://github.com/owner/repo/pull/10' })
+                }
+            }
+            $list = gx mr list -TokenVar GX_TEST_FORGE_TOKEN -Quiet -PassThru
+            $list.Ok | Should -BeTrue
+            $list.Data.mr.Items.Count | Should -Be 1
+            $list.Data.mr.Items[0].number | Should -Be 10
+
+            $created = gx mr create -Title 'feat: api mr' -Body 'PR body' -TokenVar GX_TEST_FORGE_TOKEN -Quiet -PassThru
+            $created.Ok | Should -BeTrue
+            $created.Data.mr.Number | Should -Be 77
+        }
+        It 'supports interactive commit -Live prompts and refuses non-interactive sessions' {
+            Set-Content live.txt 'content'
+            git add live.txt
+            Mock _GxCanPrompt { $false }
+            (gx commit -Live -Quiet -PassThru).Ok | Should -BeFalse
+
+            Mock _GxCanPrompt { $true }
+            Mock _GxCommitLivePrompt { @{ CommitType = 'feat'; Scope = 'ui'; Message = 'interactive commit'; Body = 'details' } }
+            $r = gx commit -Live -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            (git log -1 --format=%s) | Should -Be 'feat(ui): interactive commit'
+        }
+        It 'syncs package.json and .psd1 versions when tagging with -SyncManifest' {
+            '{"name":"demo","version":"0.1.0"}' | Set-Content package.json
+            "@{`n    ModuleVersion = '0.1.0'`n}" | Set-Content demo.psd1
+            git add package.json demo.psd1
+            git commit -qm 'chore: seed manifests'
+            $r = gx tag v0.2.0 -SyncManifest -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            (Get-Content package.json -Raw) | Should -Match '"version":"0\.2\.0"'
+            (Get-Content demo.psd1 -Raw) | Should -Match "ModuleVersion = '0\.2\.0'"
+        }
     }
 
     Describe 'init and scaffolds' {
@@ -2471,6 +2597,15 @@ Describe 'gx' {
             $plain = (& { _GxHelp } 6>&1 | Out-String)
             $plain | Should -Not -Match "$([char]27)\["
             $plain | Should -Match 'with moved-line colouring'
+        }
+        It 'renders a particular section when passed to gx help' {
+            $sec = (& { gx help everyday } 6>&1 | Out-String)
+            $sec | Should -Match 'Everyday'
+            $sec | Should -Match '(?m)^\s+commit\s'
+            $sec | Should -Not -Match 'Repo Setup'
+            $all = (& { gx help everywhere } 6>&1 | Out-String)
+            $all | Should -Match 'Everywhere'
+            $all | Should -Match '-DryRun'
         }
         It 'draws the logo from the shared pixel grid (4 rows, half blocks)' {
             $script:GxColorOn = $false
