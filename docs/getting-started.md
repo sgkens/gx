@@ -1,0 +1,43 @@
+# Getting Started
+
+## Requirements
+
+- **PowerShell 7.3+** (`pwsh`) on Linux, macOS, or Windows
+- **Git** on `PATH`
+- Optional: `jq` for pretty-printed `-Json` output
+
+## Load GX in your session
+
+::: code-group
+
+```powershell [Dot-source]
+. ./gx.ps1
+gx -Help
+```
+
+```powershell [Direct script]
+./gx.ps1 status
+./gx.ps1 commit "feat(cli): add parser" -AddAll
+```
+
+```bash [Shell wrapper]
+./gx status
+./gx issue list
+```
+
+:::
+
+## Common flags everywhere
+
+| Flag | Behaviour |
+| --- | --- |
+| `-DryRun` | Preview mutating Git/API commands without changing state |
+| `-PassThru` | Return structured `[pscustomobject]` (`Mode`, `Ok`, `ExitCode`, `Rows`, `Data`) |
+| `-Json` | Emit machine-readable JSON (implies `-Quiet`) |
+| `-Quiet` | Suppress terminal output while keeping exit code and `-PassThru` |
+| `-CommandTrace` | Record every Git command, exit code, and duration |
+| `-Live` / `-IT` | Interactive selection or guided prompt where supported |
+
+::: tip Next step
+Run `gx config -Create` to generate `~/.gx.json` and customize your user, providers, palette, and TUI panel settings.
+:::

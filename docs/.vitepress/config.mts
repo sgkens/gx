@@ -1,0 +1,66 @@
+import { defineConfig } from 'vitepress';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const commandsRoot = path.resolve(__dirname, '../commands');
+
+function groupItems(group: string) {
+  const dir = path.join(commandsRoot, group);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.md'))
+    .map((f) => {
+      const slug = f.replace(/\.md$/, '');
+      const raw = fs.readFileSync(path.join(dir, f), 'utf8');
+      const m = raw.match(/^order:\s*(\d+)/m);
+      const order = m ? Number(m[1]) : 999;
+      return { text: `gx ${slug}`, link: `/commands/${group}/${slug}`, order };
+    })
+    .sort((a, b) => a.order - b.order || a.text.localeCompare(b.text))
+    .map(({ text, link }) => ({ text, link }));
+}
+
+export default defineConfig({
+  title: 'Git Executor (GX)',
+  description: 'Personal Git quality-of-life CLI for PowerShell 7.3+ with TUI panels, secrets guard, Conventional Commits, hosted issues, and release automation.',
+  themeConfig: {
+    search: {
+      provider: 'local',
+    },
+    nav: [
+      { text: 'Getting Started', link: '/getting-started' },
+      { text: 'Configuration', link: '/configuration' },
+      { text: 'Commands', link: '/commands/everyday/status' },
+    ],
+    sidebar: [
+      {
+        text: 'Start Here',
+        items: [
+          { text: 'Getting Started', link: '/getting-started' },
+          { text: 'Configuration & TUI', link: '/configuration' },
+        ],
+      },
+      {
+        text: 'Everyday Commands',
+        collapsed: false,
+        items: groupItems('everyday'),
+      },
+      {
+        text: 'Repo Setup & Releases',
+        collapsed: false,
+        items: groupItems('repo'),
+      },
+      {
+        text: 'Diagnose & SemVer',
+        collapsed: false,
+        items: groupItems('diagnose'),
+      },
+    ],
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/sgkens/gx' },
+    ],
+  },
+});

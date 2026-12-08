@@ -7,5 +7,5 @@ testResults.xml
 devtracker-pending.md
 context-source/
 docs/node_modules/
-docs/dist/
-docs/.astro/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

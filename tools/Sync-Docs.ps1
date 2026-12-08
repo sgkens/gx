@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($PSScriptRoot, '..'))
 $gxPath = [System.IO.Path]::Combine($root, 'gx.ps1')
 $readmePath = [System.IO.Path]::Combine($root, 'README.md')
-$docsRoot = [System.IO.Path]::Combine($root, 'docs', 'src', 'content', 'docs', 'commands')
+$docsRoot = [System.IO.Path]::Combine($root, 'docs', 'commands')
 
 . $gxPath
 
@@ -31,9 +31,10 @@ foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
     $lines.Add('---')
     $lines.Add("title: gx $mode")
     $lines.Add("description: `"$($doc.Summary.Replace('"', '\"'))`"")
-    $lines.Add('sidebar:')
-    $lines.Add("  order: $order")
+    $lines.Add("order: $order")
     $lines.Add('---')
+    $lines.Add('')
+    $lines.Add("# ``gx $mode``")
     $lines.Add('')
     $lines.Add($doc.Summary + '.')
     $lines.Add('')
@@ -51,7 +52,7 @@ foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
         $lines.Add('| --- | --- |')
         foreach ($opt in $doc.Options) {
             $k = "$($opt[0])".Replace('|', '\|')
-            $v = "$($opt[1])".Replace('|', '\|')
+            $v = "$($opt[1])".Replace('|', '\|').Replace('<', '&lt;').Replace('>', '&gt;')
             $lines.Add("| ``$k`` | $v |")
         }
     }
@@ -69,7 +70,10 @@ foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
         $lines.Add('')
         $lines.Add('## Notes')
         $lines.Add('')
-        foreach ($n in $doc.Notes) { $lines.Add("- $n") }
+        foreach ($n in $doc.Notes) {
+            $safeNote = "$n".Replace('<', '&lt;').Replace('>', '&gt;')
+            $lines.Add("- $safeNote")
+        }
     }
 
     $outPath = [System.IO.Path]::Combine($dir, "$mode.md")
