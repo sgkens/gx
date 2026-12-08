@@ -1,0 +1,53 @@
+name: PowerShell CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  pester:
+    name: Pester
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run tests and enforce coverage
+        run: |
+          Install-Module Pester -RequiredVersion 5.8.0 -Repository PSGallery -Scope CurrentUser -Force
+          Import-Module Pester -RequiredVersion 5.8.0
+          ./tools/Invoke-CI.ps1
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: pester-reports
+          path: |
+            TestResults.xml
+            coverage.xml
+
+  analyzer:
+    name: PSScriptAnalyzer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Analyze PowerShell scripts
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
+          $findings = @(Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error)
+          if ($findings.Count) {
+            $findings | Format-Table -Wrap
+            throw "PSScriptAnalyzer reported $($findings.Count) error(s)."
+          }

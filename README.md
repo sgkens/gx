@@ -1278,7 +1278,7 @@ storage modes, injection validation, second remotes, identity), `init` scaffolds
 `open` URL building per provider, `sweep` including `-Fix`, `log`/`diff`, `clone`/`mirror`, `check`/`doctor`, the help system
 (every mode documented, colour on and off), the scripting surface, running the file directly (argument forwarding, exit codes), command tracing (masking, log file, reset), and parameter completion.
 
-Current command coverage is approximately 85%. GitLab CI runs the suite with an 85% regression floor and separately rejects PSScriptAnalyzer errors.
+GitHub Actions runs Pester and PSScriptAnalyzer on pull requests and pushes to `main` or `develop`. Pester enforces an 85% coverage floor and publishes the test and coverage reports. The analyzer job fails on error-level findings.
 
 ## Design decisions
 
