@@ -15,7 +15,8 @@
   "hosts": { "git.example.org": "gitlab" },
   "providers": {
     "gitlab": { "tokenVar": "GITLAB_API_KEY" },
-    "gitea":  { "server": "codeberg.org", "tokenVar": "CODEBERG_TOKEN" }
+    "gitea":  { "server": "codeberg.org", "tokenVar": "CODEBERG_TOKEN" },
+    "forgejo": { "tokenVar": "FORGEJO_API_KEY" }
   },
 
   "commitTypesAdd": ["hotfix"],

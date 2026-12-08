@@ -11,7 +11,7 @@
 
 .DESCRIPTION
     Dot-source from $PROFILE:   . "$HOME\gx.ps1"
-    Git-only. No API calls. Requires PowerShell 7.3+ (Windows, Linux, macOS).
+    Git workflows and optional hosted issue commands. Requires PowerShell 7.3+ (Windows, Linux, macOS).
 
     Modes (first positional arg or -Mode):
       Status   remotes, auth state per remote, mirror flags          (default)
@@ -60,7 +60,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                  'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                 'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Help')]
+                 'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Help')]
     [string]$Mode,
 
     [Parameter(Position = 1, ValueFromRemainingArguments)]
@@ -68,7 +68,7 @@ param(
 
     [switch]$Help,
 
-    [ValidateSet('gitlab', 'github', 'gitea', 'custom')]
+    [ValidateSet('gitlab', 'github', 'gitea', 'forgejo', 'custom')]
     [string]$OriginType = 'gitlab',
     [string]$Server,
     [string]$Name,
@@ -153,6 +153,10 @@ param(
     [string]$Key,
     [AllowEmptyString()][string]$Value,
     [switch]$IncludeSensitive,
+    [string]$Title,
+    [Alias('Labels')][string[]]$Label,
+    [Alias('Assignee')][string[]]$Assigned,
+    [string]$Priority,
 
     [switch]$Fix,
     [int]$Depth = -1,
@@ -182,7 +186,7 @@ function _GxDefaultConfig {
     Namespace = $null            # else $env:GX_NAMESPACE, else User
     OriginType = 'gitlab'        # default for new remotes; existing hosts are inferred unless -OriginType is explicit
     Branch   = 'main'
-    Hosts    = @{}               # self-hosted host -> gitlab | github | gitea   (config file: "hosts")
+    Hosts    = @{}               # self-hosted host -> gitlab | github | gitea | forgejo
     Identity = $null             # @{ Name; Email } applied to repos that have none (config file: "identity")
     Identities = @{}             # per host
     Roots    = @()               # default folders for gx sweep
@@ -250,10 +254,11 @@ function _GxDefaultConfig {
         )
     }
     Providers = @{
-        gitlab = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY'; TokenVarConfigured = $false }
-        github = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY_FGAT_SGKENS'; TokenVarConfigured = $false }
-        gitea  = @{ Server = $null; TokenVar = 'GITEA_API_KEY'; TokenVarConfigured = $false }
-        custom = @{ Server = $null; TokenVar = $null; TokenVarConfigured = $false }
+        gitlab  = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY'; TokenVarConfigured = $false }
+        github  = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY_FGAT_SGKENS'; TokenVarConfigured = $false }
+        gitea   = @{ Server = $null; TokenVar = 'GITEA_API_KEY'; TokenVarConfigured = $false }
+        forgejo = @{ Server = $null; TokenVar = 'FORGEJO_API_KEY'; TokenVarConfigured = $false }
+        custom  = @{ Server = $null; TokenVar = $null; TokenVarConfigured = $false }
     }
 }
 }
@@ -2523,7 +2528,7 @@ function _GxCheckParts {
 function _GxInferType {
     param([string]$Server, [string]$Default)
     if (-not $Server) { return $Default }
-    foreach ($k in 'github', 'gitlab', 'gitea') {
+    foreach ($k in 'github', 'gitlab', 'gitea', 'forgejo') {
         $sv = $script:GxConfig.Providers[$k].Server
         if ($sv -and $sv -eq $Server) { return $k }
     }
@@ -4786,6 +4791,8 @@ Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterN
         '^(?i:tag)$'    { _GxCompleteTags $w }
         '^(?i:help)$'   { $script:GxDocs.Keys | Sort-Object | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
         '^(?i:open)$'   { 'repo', 'mr', 'new', 'issues', 'ci', 'branch', 'commit', 'tags', 'releases' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
+        '^(?i:gitconfig)$' { 'list', 'get', 'set', 'add', 'unset', 'export' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
+        '^(?i:issue)$' { 'create', 'pull' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
     }
 }
 
@@ -5155,7 +5162,8 @@ $script:GxConfigExample = @'
   "hosts": { "git.example.org": "gitlab" },
   "providers": {
     "gitlab": { "tokenVar": "GITLAB_API_KEY" },
-    "gitea":  { "server": "codeberg.org", "tokenVar": "CODEBERG_TOKEN" }
+    "gitea":  { "server": "codeberg.org", "tokenVar": "CODEBERG_TOKEN" },
+    "forgejo": { "tokenVar": "FORGEJO_API_KEY" }
   },
 
   "commitTypesAdd": ["hotfix"],
@@ -5529,40 +5537,41 @@ function _GxUrlPath {
 function _GxWebUrl {
     param($W, [string]$What, [string]$Branch, [string]$Sha, [string]$Default, [string]$File)
     $b = $W.Base
+    $type = if ($W.Type -eq 'forgejo') { 'gitea' } else { $W.Type }
     $br = _GxUrlPath $Branch
     switch ($What) {
         'repo' { return $b }
         'mr' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/merge_requests" } { $_ -in 'github', 'gitea' } { return "$b/pulls" } }
+            switch ($type) { 'gitlab' { return "$b/-/merge_requests" } { $_ -in 'github', 'gitea' } { return "$b/pulls" } }
         }
         'new' {
-            switch ($W.Type) {
+            switch ($type) {
                 'gitlab' { return "$b/-/merge_requests/new?merge_request%5Bsource_branch%5D=$([uri]::EscapeDataString($Branch))" }
                 'github' { return "$b/compare/${br}?expand=1" }
                 'gitea'  { return "$b/compare/$(_GxUrlPath $Default)...$br" }
             }
         }
         'issues' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/issues" } { $_ -in 'github', 'gitea' } { return "$b/issues" } }
+            switch ($type) { 'gitlab' { return "$b/-/issues" } { $_ -in 'github', 'gitea' } { return "$b/issues" } }
         }
         'ci' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/pipelines" } { $_ -in 'github', 'gitea' } { return "$b/actions" } }
+            switch ($type) { 'gitlab' { return "$b/-/pipelines" } { $_ -in 'github', 'gitea' } { return "$b/actions" } }
         }
         'branch' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/tree/$br" } 'github' { return "$b/tree/$br" } 'gitea' { return "$b/src/branch/$br" } }
+            switch ($type) { 'gitlab' { return "$b/-/tree/$br" } 'github' { return "$b/tree/$br" } 'gitea' { return "$b/src/branch/$br" } }
         }
         'commit' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/commit/$Sha" } { $_ -in 'github', 'gitea' } { return "$b/commit/$Sha" } }
+            switch ($type) { 'gitlab' { return "$b/-/commit/$Sha" } { $_ -in 'github', 'gitea' } { return "$b/commit/$Sha" } }
         }
         'tags' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/tags" } { $_ -in 'github', 'gitea' } { return "$b/tags" } }
+            switch ($type) { 'gitlab' { return "$b/-/tags" } { $_ -in 'github', 'gitea' } { return "$b/tags" } }
         }
         'releases' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/releases" } { $_ -in 'github', 'gitea' } { return "$b/releases" } }
+            switch ($type) { 'gitlab' { return "$b/-/releases" } { $_ -in 'github', 'gitea' } { return "$b/releases" } }
         }
         'file' {
             $fp = _GxUrlPath $File
-            switch ($W.Type) { 'gitlab' { return "$b/-/blob/$br/$fp" } 'github' { return "$b/blob/$br/$fp" } 'gitea' { return "$b/src/branch/$br/$fp" } }
+            switch ($type) { 'gitlab' { return "$b/-/blob/$br/$fp" } 'github' { return "$b/blob/$br/$fp" } 'gitea' { return "$b/src/branch/$br/$fp" } }
         }
     }
     return $null
@@ -5941,6 +5950,189 @@ function _GxGitConfigMode {
 }
 #endregion
 
+#region Hosted issues
+function _GxIssueApi {
+    param([string]$Uri, [hashtable]$Headers, [string]$Method = 'Get', [hashtable]$Payload)
+    $request = @{
+        Uri = $Uri; Method = $Method; Headers = $Headers
+        ErrorAction = 'Stop'; TimeoutSec = 25; MaximumRedirection = 0
+    }
+    if ($Payload) {
+        $request.ContentType = 'application/json; charset=utf-8'
+        $request.Body = ConvertTo-Json -InputObject $Payload -Depth 6 -Compress
+    }
+    try { return (Invoke-RestMethod @request) }
+    catch {
+        $status = $_.Exception.Response.StatusCode
+        if ($status) { throw "issue API returned HTTP $([int]$status) for $Method $Uri" }
+        throw "issue API request failed for $Method $Uri"
+    }
+}
+
+function _GxIssueMode {
+    param([hashtable]$o)
+    $action = (_GxFirst $o.Action 'pull').ToLowerInvariant()
+    $remote = _GxFirst $o.Remote 'origin'
+    _GxHeader 'issue' $remote
+    if ($action -notin 'create', 'pull') { _GxRow 'fail' 'issue' 'use issue create or issue pull <number>'; return }
+    if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    $repo = _GxParseUrl (_GxRemoteUrl $remote)
+    if (-not $repo -or -not $repo.Namespace -or $repo.Server -notmatch '^[A-Za-z0-9.-]+(:\d+)?$') {
+        _GxRow 'fail' 'remote' "no hosted repository found for $remote"
+        return
+    }
+    $inferred = _GxInferType $repo.Server 'custom'
+    $provider = if ($o.TypeBound) { $o.Type } else { $inferred }
+    if ($provider -notin 'github', 'gitlab', 'gitea', 'forgejo') {
+        _GxRow 'fail' 'provider' "map $($repo.Server) under hosts in GX config or pass -OriginType for this remote"
+        return
+    }
+    $number = 0L
+    $destination = $null
+    try {
+        if ($action -eq 'pull') {
+            if (-not [long]::TryParse($o.Number, [ref]$number) -or $number -le 0) { throw 'supply a positive issue number' }
+            $destination = _GxFirst $o.File "gx-issue-$number.md"
+            if ((Test-Path -LiteralPath $destination) -and -not $o.Force) { throw "file already exists: $destination (use -Force to replace it)" }
+        }
+
+        $draft = @{}
+        $draftBody = ''
+        if ($action -eq 'create' -and $o.File) {
+            $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($o.File)
+            $draftBody = [System.IO.File]::ReadAllText($file)
+            if ($draftBody -match '(?s)\A---\r?\n(?<metadata>.*?)\r?\n---(?:\r?\n|\z)(?<body>.*)\z') {
+                $draftBody = $Matches['body']
+                $draft = ConvertFrom-Json -InputObject $Matches['metadata'] -AsHashtable -ErrorAction Stop
+                if ($draft -isnot [hashtable]) { throw 'issue front matter must contain a JSON object' }
+            }
+        }
+        $title = _GxFirst $o.Title $draft.title
+        $body = if ($o.BodyBound) { $o.Body } else { $draftBody }
+        $labels = if ($o.LabelBound) { @($o.Label) } else { @($draft.labels) }
+        $assigned = if ($o.AssignedBound) { @($o.Assigned) } else { @($draft.assigned) }
+        $priority = _GxFirst $o.Priority $draft.priority
+        if ($action -eq 'create') {
+            if (-not $title) { throw 'supply -Title or a title in the Markdown front matter' }
+            if ($priority -and $priority -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*$') { throw 'priority must be a single name such as medium' }
+            if ($priority) {
+                $labels = @($labels | Where-Object { $_ -notlike 'priority:*' }) + "priority:$($priority.ToLowerInvariant())"
+            }
+            $labels = @($labels | Where-Object { $_ } | Select-Object -Unique)
+            $assigned = @($assigned | Where-Object { $_ } | Select-Object -Unique)
+            if ($provider -eq 'gitlab' -and @($labels | Where-Object { $_ -match ',' }).Count) {
+                throw 'GitLab issue label names cannot contain a comma'
+            }
+        }
+        if ($script:GxDry) {
+            $script:GxData['issue'] = @{ Action = $action; Provider = $provider; Repository = $repo.Path; Number = $number; Title = $title; Labels = $labels; Assigned = $assigned; File = $destination }
+            _GxRow 'dry' $action "$($repo.Server)/$($repo.Path)"
+            return
+        }
+
+        $sharedApi = $inferred -in 'gitea', 'forgejo' -and $provider -in 'gitea', 'forgejo'
+        $tokenProvider = if ($sharedApi) { $inferred } else { $provider }
+        $tokenVar = _GxFirst $o.TokenVar (_GxHelperVar $repo.Server) $script:GxConfig.Providers[$tokenProvider].TokenVar
+        if ($inferred -ne $provider -and -not $sharedApi -and -not $o.TokenVar) {
+            throw "map $($repo.Server) to $provider in GX config or choose -TokenVar for that host"
+        }
+        $token = [Environment]::GetEnvironmentVariable($tokenVar)
+        if (-not $token) { throw ('set $' + $tokenVar + " to an issue API token for $($repo.Server)") }
+        $script:GxSecrets += $token
+        $server = "https://$($repo.Server)"
+        $encodedRepo = ($repo.Path.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+        if ($provider -ne 'gitlab' -and $repo.Namespace.Contains('/')) { throw "$provider repositories require a single owner in the remote URL" }
+        $headers = @{ Accept = 'application/json' }
+        switch ($provider) {
+            'gitlab' {
+                # Devt's GitLab sync uses an encoded project path and resolves usernames to numeric IDs.
+                $headers['PRIVATE-TOKEN'] = $token
+                $api = "$server/api/v4"
+                $issueUri = "$api/projects/$([uri]::EscapeDataString($repo.Path))/issues"
+            }
+            'github' {
+                $headers.Accept = 'application/vnd.github+json'
+                $headers.Authorization = "Bearer $token"
+                $api = if ($repo.Server -eq 'github.com') { 'https://api.github.com' } else { "$server/api/v3" }
+                $issueUri = "$api/repos/$encodedRepo/issues"
+            }
+            default {
+                $headers.Authorization = "token $token"
+                $api = "$server/api/v1"
+                $issueUri = "$api/repos/$encodedRepo/issues"
+            }
+        }
+        if ($action -eq 'create') {
+            $payload = @{ title = $title }
+            if ($provider -eq 'gitlab') {
+                $payload.description = $body
+                if ($labels.Count) { $payload.labels = $labels -join ',' }
+                if ($assigned.Count) {
+                    $payload.assignee_ids = @(foreach ($name in $assigned) {
+                        $user = _GxIssueApi "$api/users?username=$([uri]::EscapeDataString($name))" $headers |
+                            Where-Object username -ieq $name | Select-Object -First 1
+                        if (-not $user.id) { throw "GitLab user '$name' was not found" }
+                        [long]$user.id
+                    })
+                }
+            } else {
+                $payload.body = $body
+                if ($assigned.Count) { $payload.assignees = $assigned }
+                if ($labels.Count -and $provider -eq 'github') {
+                    foreach ($labelName in $labels) {
+                        [void](_GxIssueApi "$api/repos/$encodedRepo/labels/$([uri]::EscapeDataString($labelName))" $headers)
+                    }
+                    $payload.labels = $labels
+                } elseif ($labels.Count) {
+                    $found = @{}
+                    for ($page = 1; $found.Count -lt $labels.Count; $page++) {
+                        $batch = @(_GxIssueApi "$api/repos/$encodedRepo/labels?page=$page&limit=50" $headers)
+                        if (-not $batch.Count) { break }
+                        foreach ($item in $batch) {
+                            if ($item.name -in $labels) { $found[$item.name] = [long]$item.id }
+                        }
+                    }
+                    $missing = @($labels | Where-Object { -not $found.ContainsKey($_) })
+                    if ($missing.Count) { throw "issue labels not found: $($missing -join ', ')" }
+                    $payload.labels = @($labels | ForEach-Object { $found[$_] })
+                }
+            }
+            $issue = _GxIssueApi $issueUri $headers -Method Post -Payload $payload
+        } else {
+            $issue = _GxIssueApi "$issueUri/$number" $headers
+        }
+        if ($issue.pull_request) { throw "number $number refers to a pull request" }
+        $result = [ordered]@{
+            number = if ($provider -eq 'gitlab') { $issue.iid } else { $issue.number }
+            title = $issue.title
+            state = $issue.state
+            provider = $provider
+            repository = "$($repo.Server)/$($repo.Path)"
+            url = _GxFirst $issue.web_url $issue.html_url
+            labels = @($issue.labels | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.name } } | Where-Object { $_ })
+            assigned = @($issue.assignees | ForEach-Object { _GxFirst $_.login $_.username } | Where-Object { $_ })
+        }
+        $priorityLabel = $result.labels | Where-Object { $_ -like 'priority:*' } | Select-Object -First 1
+        if ($priorityLabel) { $result['priority'] = $priorityLabel.Substring('priority:'.Length) }
+        if (-not $result.number) { throw 'the provider returned no issue number' }
+        $issueBody = if ($provider -eq 'gitlab') { $issue.description } else { $issue.body }
+        $script:GxData['issue'] = @{ Issue = $result; Body = $issueBody; File = $destination }
+        if ($action -eq 'pull') {
+            $markdown = "---`n" + (ConvertTo-Json -InputObject $result -Depth 5 -EscapeHandling EscapeHtml) + "`n---`n" + $issueBody
+            _GxWriteOutputFile $destination $markdown $o.Force
+            _GxRow 'ok' 'file' $destination
+        } else {
+            $ignored = @($labels | Where-Object { $_ -notin $result.labels })
+            $unassigned = @($assigned | Where-Object { $_ -notin $result.assigned })
+            if ($ignored.Count) { _GxRow 'warn' 'labels' "provider omitted: $($ignored -join ', ')" }
+            if ($unassigned.Count) { _GxRow 'warn' 'assigned' "provider omitted: $($unassigned -join ', ')" }
+        }
+        _GxRow 'ok' "issue #$($result.number)" (_GxFirst $result.url $result.title)
+    } catch { _GxRow 'fail' 'issue' $_.Exception.Message }
+}
+
+#endregion
+
 #region Banner and help reference data
 $script:GxGlyph = @{
     g = @('.####', '#...#', '#...#', '#...#', '.####', '....#', '.###.')
@@ -6138,7 +6330,7 @@ $script:GxDocs = @{
         Summary  = 'origin (or another remote), push url and the env-reading credential helper'
         Usage    = @('gx setup [-Name repo] [-Namespace ns] [-Push] [options]')
         Options  = @(
-            @('-OriginType t', 'gitlab | github | gitea | custom (default from config originType; inferred from an existing remote)'),
+            @('-OriginType t', 'gitlab | github | gitea | forgejo | custom (default from config originType; inferred from an existing remote)'),
             @('-Server host[:port]', 'self-hosted server'), @('-Name / -Namespace / -User', 'override what is resolved from the remote or folder'),
             @('-Remote name', 'configure a remote other than origin (e.g. upstream)'), @('-TokenVar VAR', 'override the token environment variable for this setup'),
             @('-TokenStorage', 'Env (default: clean url + helper) | Url (plaintext, opt-in) | Manager (your credential manager)'),
@@ -6191,6 +6383,17 @@ $script:GxDocs = @{
                     @('-Force / -DryRun', 'replace an existing export or preview a change'))
         Examples = @('gx gitconfig list -Scope Global', 'gx gitconfig set pull.ff -Value only', 'gx gitconfig export -Scope Global -File git-settings.ps1')
         Notes = @('Set replaces existing values, add appends, and unset removes all values for the key.') }
+    issue = @{ Group = 'everyday'; Order = 15
+        Summary = 'create or download issues on the selected remote'
+        Usage = @('gx issue create -Title title [-Body markdown] [-Label names] [-Assigned users] [-Priority name]',
+                  'gx issue create -File draft.md', 'gx issue pull <number> [-File gx-issue-<number>.md]')
+        Options = @(@('-Remote name / -OriginType provider', 'choose the repository and issue provider'),
+                    @('-TokenVar VAR', 'override the provider API token environment variable'),
+                    @('-Title / -Body / -Label / -Assigned', 'issue fields, or overrides for a Markdown draft'),
+                    @('-Priority name', 'attach a label such as priority:medium'),
+                    @('-File path / -Force / -DryRun', 'read a draft or download an issue with optional overwrite or preview'))
+        Examples = @("gx issue create -Title 'Feature request' -Label feature -Assigned sgkens -Priority medium", 'gx issue pull 42')
+        Notes = @('Supports GitHub, GitLab, Gitea, and Forgejo. Downloaded Markdown contains reusable JSON front matter.') }
     check = @{ Group = 'diagnose'; Order = 1
         Summary  = 'does the token work, and does the repo exist? (git ls-remote, no API)'
         Usage    = @('gx check [-Remote r]')
@@ -6315,7 +6518,7 @@ function _GxHelp {
     $side = @(
         ('  ' + (& $lab $script:GxDisplayName) + ' ' + (& $dim $script:GxDisplayVersion)),
         ('  ' + 'personal git QOL'),
-        ('  ' + (& $dim 'git-only | no API calls | PowerShell 7.3+')),
+        ('  ' + (& $dim 'Git workflows and issues | PowerShell 7.3+')),
         ('  ' + (& $dim ('config: ' + $script:GxConfigPath + $(if ($script:GxConfigState.Loaded) { '' } else { '  (none)' }))))
     )
     for ($i = 0; $i -lt 4; $i++) { _GxEmit ('  ' + $b[$i] + $side[$i]) }
@@ -6341,7 +6544,8 @@ function _GxHelp {
     _GxEmitHelpGroup 'everywhere'
     foreach ($o in $script:GxCommon) { _GxEmit (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
     _GxEmit ''
-    _GxEmit (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR')
+    _GxEmit (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  FORGEJO_API_KEY')
+    _GxEmit '       GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR'
     _GxEmit (' ' + (& $lab 'exit') + '  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)')
     if ($script:GxStandaloneHint) { _GxEmit (' ' + (& $dim ('tip: `. ' + $script:GxStandalonePath + '` defines the gx command for this session; add that line to $PROFILE to keep it.'))) }
     _GxEmit ''
@@ -6443,7 +6647,7 @@ function gx {
         gx - personal git QOL: https remotes with env-var tokens, commit/push/pull/sync, branches, tags, sweep, diagnose.
 
     .DESCRIPTION
-        Git-only (no API calls). Default Env storage keeps tokens out of .git/config: a host-scoped credential helper
+        Git workflows use Git. Issue commands use the selected provider's API. Default Env storage keeps tokens out of .git/config: a host-scoped credential helper
         reads them from an environment variable at push/pull time. Every mode prints a colourised status list, sets $LASTEXITCODE, and
         can return a result object (-PassThru) or JSON (-Json).
 
@@ -6488,7 +6692,7 @@ function gx {
         [Parameter(Position = 0)]
         [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                      'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                     'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Help')]
+                     'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Help')]
         [string]$Mode,
 
         # Remaining words: Add = paths | Commit = the message (no quotes needed) | Log/Diff = paths | Clone = repo | Mirror = url
@@ -6499,7 +6703,7 @@ function gx {
         [switch]$Help,
 
         # setup / init / clone
-        [ValidateSet('gitlab', 'github', 'gitea', 'custom')]
+        [ValidateSet('gitlab', 'github', 'gitea', 'forgejo', 'custom')]
         [string]$OriginType = $script:GxConfig.OriginType,
         [string]$Server,
         [string]$Name,
@@ -6590,6 +6794,10 @@ function gx {
         [string]$Key,
         [AllowEmptyString()][string]$Value,
         [switch]$IncludeSensitive,
+        [string]$Title,
+        [Alias('Labels')][string[]]$Label,
+        [Alias('Assignee')][string[]]$Assigned,
+        [string]$Priority,
 
         # doctor / sweep
         [switch]$Fix,
@@ -6761,6 +6969,16 @@ function gx {
                         Action = $first; PositionalKey = $words[1]; Scope = $Scope; Key = $Key; Value = $Value
                         ValueBound = $PSBoundParameters.ContainsKey('Value'); File = $File
                         IncludeSensitive = [bool]$IncludeSensitive; Force = [bool]$Force
+                    }
+                }
+                'Issue' {
+                    _GxIssueMode @{
+                        Action = $first; Number = $words[1]; Remote = $Remote; Type = $OriginType
+                        TypeBound = $PSBoundParameters.ContainsKey('OriginType'); TokenVar = $TokenVar
+                        Title = $Title; Body = $Body; BodyBound = $PSBoundParameters.ContainsKey('Body')
+                        Label = $Label; LabelBound = $PSBoundParameters.ContainsKey('Label')
+                        Assigned = $Assigned; AssignedBound = $PSBoundParameters.ContainsKey('Assigned')
+                        Priority = $Priority; File = $File; Force = [bool]$Force
                     }
                 }
                 'Check'  { _GxCheck @{ Remote = $Remote } }

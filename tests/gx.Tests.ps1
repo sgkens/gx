@@ -815,6 +815,94 @@ Describe 'gx' {
         }
     }
 
+    Describe 'hosted issues' {
+        BeforeEach {
+            New-TestRepo ('issue-' + [guid]::NewGuid().ToString('N').Substring(0, 6)) -Commit | Out-Null
+            $env:GX_TEST_FORGE_TOKEN = 'synthetic-issue-token'
+        }
+        AfterEach {
+            Remove-Item Env:GX_TEST_FORGE_TOKEN -ErrorAction SilentlyContinue
+            Reset-GxConfig
+        }
+        It 'previews creation without an API call' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi { throw 'unexpected API request' }
+            $r = gx issue create -Title 'Feature Request' -Label feature -Assigned sgkens -Priority medium -DryRun -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Labels | Should -Be @('feature', 'priority:medium')
+            Should -Invoke _GxIssueApi -Times 0 -Exactly
+        }
+        It 'creates a GitHub issue with assignees and priority labels' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                if ($Method -eq 'Post') {
+                    @{ number = 42; title = $Payload.title; html_url = 'https://github.com/owner/repo/issues/42'
+                       labels = @(@{ name = 'feature' }, @{ name = 'priority:medium' }); assignees = @(@{ login = 'sgkens' }) }
+                } else { @{ name = 'valid-label' } }
+            }
+            $r = gx issue create -Title 'Feature Request' -Body 'Details' -Label feature -Assigned sgkens -Priority medium -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.number | Should -Be 42
+            Should -Invoke _GxIssueApi -Exactly -Times 2 -ParameterFilter { $Uri -like 'https://api.github.com/repos/owner/repo/labels/*' }
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Post' -and $Headers.Authorization -like 'Bearer *' -and $Payload.body -eq 'Details' -and
+                $Payload.assignees -contains 'sgkens' -and $Payload.labels -contains 'priority:medium'
+            }
+        }
+        It 'creates a GitLab issue on a selected remote using an encoded project and numeric assignee' {
+            git remote add origin https://github.com/owner/repo.git
+            git remote add upstream https://gitlab.com/group/sub/repo.git
+            Mock _GxIssueApi {
+                if ($Uri -like '*/users?username=*') { @{ username = 'sgkens'; id = 7 } }
+                else { @{ iid = 12; title = $Payload.title; labels = @('feature'); assignees = @(@{ username = 'sgkens' }) } }
+            }
+            $r = gx issue create -Remote upstream -Title 'A new issue' -Label feature -Assigned sgkens -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.number | Should -Be 12
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Uri -eq 'https://gitlab.com/api/v4/projects/group%2Fsub%2Frepo/issues' -and
+                $Headers.ContainsKey('PRIVATE-TOKEN') -and $Payload.assignee_ids -contains 7 -and $Payload.labels -eq 'feature'
+            }
+        }
+        It 'resolves paged label IDs on <Provider>' -ForEach @(@{ Provider = 'gitea' }, @{ Provider = 'forgejo' }) {
+            git remote add origin git@forge.example:owner/repo.git
+            Write-GxConfig @{ hosts = @{ 'forge.example' = $Provider } }
+            Mock _GxIssueApi {
+                if ($Uri -like '*page=1*') { @{ id = 9; name = 'feature' } }
+                elseif ($Uri -like '*page=2*') { @{ id = 11; name = 'priority:medium' } }
+                else { @{ number = 4; title = $Payload.title; labels = @(@{ name = 'feature' }, @{ name = 'priority:medium' }) } }
+            }
+            $r = gx issue create -Title 'Feature' -Label feature -Priority medium -TokenVar GX_TEST_FORGE_TOKEN -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.provider | Should -Be $Provider
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Uri -eq 'https://forge.example/api/v1/repos/owner/repo/issues' -and
+                $Method -eq 'Post' -and $Headers.Authorization -like 'token *' -and
+                $Payload.labels -contains 9 -and $Payload.labels -contains 11
+            }
+        }
+        It 'downloads reusable Markdown and protects existing files' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                @{ number = 42; title = 'Quoted ''title'''; body = "First line`n`nSecond line"; state = 'open'
+                   html_url = 'https://github.com/owner/repo/issues/42'; labels = @(@{ name = 'feature' }, @{ name = 'priority:medium' })
+                   assignees = @(@{ login = 'sgkens' }) }
+            }
+            $r = gx issue pull 42 -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            Get-Content gx-issue-42.md -Raw | Should -Match '(?s)---.*"number": 42.*---\r?\nFirst line'
+            (gx issue pull 42 -Quiet -PassThru).Ok | Should -BeFalse
+            $draft = gx issue create -File gx-issue-42.md -Title 'New title' -Priority high -DryRun -Quiet -PassThru
+            $draft.Ok | Should -BeTrue
+            $draft.Data.issue.Title | Should -Be 'New title'
+            $draft.Data.issue.Labels | Should -Contain 'feature'
+            $draft.Data.issue.Labels | Should -Contain 'priority:high'
+            $draft.Data.issue.Labels | Should -Not -Contain 'priority:medium'
+            $draft.Data.issue.Assigned | Should -Contain 'sgkens'
+            Should -Invoke _GxIssueApi -Exactly -Times 1
+        }
+    }
+
     Describe 'init and scaffolds' {
         It 'creates a repo with a default .gitignore that covers secrets' {
             $d = Join-Path $script:Sandbox 'work/i-basic'; New-Item -ItemType Directory $d | Out-Null; Set-Location $d

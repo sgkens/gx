@@ -29,6 +29,7 @@ All notable changes to `gx` are recorded in this file.
 - Rounded, titled panels across every interactive GX mode, with native Git log and diff output, ANSI-aware clipping of panel text, chrome-only tokenizer gradients, xterm-256 fallback, and validated `tui` JSON settings.
 - Gradient colours on all four panel edges, with two to six configurable colour steps and a setting to hide the frame.
 - `gx gitconfig` reads, updates, and exports local and global Git settings.
+- `gx issue` creates issues and downloads reusable Markdown on GitHub, GitLab, Gitea, and Forgejo.
 
 ### Fixed
 

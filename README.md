@@ -38,6 +38,7 @@
         - [`gx ignore`](#gx-ignore)
         - [`gx config`](#gx-config)
         - [`gx gitconfig`](#gx-gitconfig)
+        - [`gx issue`](#gx-issue)
     - [diagnose](#diagnose)
         - [`gx check`](#gx-check)
         - [`gx doctor`](#gx-doctor)
@@ -88,7 +89,7 @@
 
   ▄▀▀▀█ ▀▄ ▄▀     Git Executor (GX) v0.2.0 prerelease
   █   █  ▄▀▄  ▄▄  personal git QOL
-   ▀▀▀█ ▀   ▀ ▀▀  git-only | no API calls | PowerShell 7.3+
+   ▀▀▀█ ▀   ▀ ▀▀  Git workflows and issues | PowerShell 7.3+
    ▀▀▀            config: /home/sgkens/.gx.json  (none)
 
  usage   gx [mode] [words...] [options]     gx <mode> -Help  |  gx help <mode>
@@ -825,6 +826,18 @@ gx gitconfig export -Scope Local -File repo-settings.ps1
 
 `export` emits a replayable PowerShell script and can also write it to `-File`. It preserves repeated values and omits credential helpers, authorization headers, and recognised secrets unless you pass `-IncludeSensitive`. List and get redact those values by default.
 
+#### `gx issue`
+
+Create or download an issue on the fetch repository for `-Remote`, which defaults to `origin`. GitHub, GitLab, Gitea, and Forgejo use their issue APIs. GX looks for the remote's configured token environment variable. Use `-TokenVar` to select another. Map self-hosted servers under `hosts` in GX config. The token needs issue read or write access for the operation you choose.
+
+```powershell
+gx issue create -Title 'Feature request' -Body 'The requested behaviour' -Label feature -Assigned sgkens -Priority medium -DryRun
+gx issue pull 42
+gx issue create -File issue-draft.md
+```
+
+Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`. The file contains JSON front matter between `---` lines and the original Markdown description below. A draft can use `title`, `labels`, `assigned`, and `priority` in front matter. Explicit create options override the corresponding draft fields. `create` always opens a new issue.
+
 ### diagnose
 
 #### `gx check`
@@ -1184,7 +1197,7 @@ This setting affects `gx semver`; it does not rename tags or change `gx tag`.
 | `originType`                              | `gitlab` (default), `github`, `gitea`, or `custom`; default for new remotes and bare clone names                               |
 | `tokenHelperShell`                        | `PowerShell` (default, requires `pwsh` on PATH) or `Sh`; re-run `gx setup` to refresh existing helpers                         |
 | `semver.tagSuffix`                        | default literal suffix for `gx semver`; `null` = automatic, `""` = stable tags only; `-TagSuffix` overrides it                 |
-| `providers`                               | `gitlab`/`github`/`gitea` -> `server`, `tokenVar` (the built-in providers only)                                                |
+| `providers`                               | `gitlab`, `github`, `gitea`, or `forgejo` with `server` and `tokenVar`                                                         |
 | `hosts`                                   | map a self-hosted host to a provider, e.g. `"git.corp.example": "gitlab"` (used for token variable, error hints and `gx open`) |
 | `identity`, `identities`                  | `name`/`email` written to a repo's _local_ config on setup/clone/init **only if it has none**; `identities` is per host        |
 | `commitTypes`, `commitTypesAdd`           | replace / extend the allowed conventional-commit types                                                                         |
@@ -1305,7 +1318,7 @@ GitHub Actions runs Pester and PSScriptAnalyzer on pull requests and pushes to `
 ## Design decisions
 
 - **`gx`, not `gitu`:** two keystrokes and not a PowerShell builtin alias.
-- **Git-only.** No provider API means no API token scopes, nothing to rate-limit and one code path for every host.
+- **Git for repository operations.** Setup, push, pull, and check use Git. Issue commands use the selected forge's API.
   The cost: no project creation on GitHub (push-to-create does not exist there) and no MR/PR state; `gx open` gets you to
   the page instead.
 - **Environment-variable helper as the default.** Uses only git's documented credential-helper interface; see above.
