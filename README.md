@@ -333,6 +333,7 @@ gx commit "message with # ; | & $" [options]
 | `-Push`                 | push afterwards (-u origin <branch> when there is no upstream)                              |
 | `-Force`                | with -Amend -Push: push with --force-with-lease                                             |
 | `-NoVerify / -Signoff`  | --no-verify / -s                                                                            |
+| `-Live` / `-IT`         | interactively prompt for Conventional Commit type, scope, breaking flag, subject, and body   |
 | `-NoGuard`              | skip the secrets and size guard for this commit                                             |
 
 ```powershell
@@ -496,19 +497,6 @@ gx rebase -Continue
 
 Conflicts list each affected file and the exact continue, skip, and abort commands. Interactive rebases require a real terminal. For scripted `-Continue`, explicitly set `GIT_EDITOR` to a non-interactive command.
 
-#### `gx add`
-
-Add literal paths to the index using the same staging engine as `gx stage`.
-
-```powershell
-gx add src/app.ps1
-gx add -Add @('one.txt', 'two words.txt')
-gx add -All
-gx add -Tracked -DryRun
-```
-
-`-AddAll` is another spelling for `-All`. Use `-Tracked` for modifications and deletions of tracked files.
-
 #### `gx stage`
 
 Add selected changes to the index and show what remains.
@@ -590,6 +578,7 @@ gx tag -Delete <name> [-Push -Force]
 | `-Lightweight`  | lightweight tag instead of annotated                                  |
 | `-Base ref`     | tag a commit other than HEAD                                          |
 | `-Push`         | push the tag                                                          |
+| `-SyncManifest` | update `package.json` and `*.psd1` `ModuleVersion` to the tagged semver |
 | `-Force`        | move an existing tag; with -Delete -Push, delete it on the remote too |
 | `-Count n`      | how many tags to list (0 = all)                                       |
 
@@ -844,15 +833,38 @@ gx gitconfig export -Scope Local -File repo-settings.ps1
 
 #### `gx issue`
 
-Create or download an issue on the fetch repository for `-Remote`, which defaults to `origin`. GitHub, GitLab, Gitea, and Forgejo use their issue APIs. GX looks for the remote's configured token environment variable. Use `-TokenVar` to select another. Map self-hosted servers under `hosts` in GX config. The token needs issue read or write access for the operation you choose.
+List, open, create, download, or push issues on the fetch repository for `-Remote`, which defaults to `origin`. GitHub, GitLab, Gitea, and Forgejo use their issue APIs. GX looks for the remote's configured token environment variable. Use `-TokenVar` to select another. Map self-hosted servers under `hosts` in GX config. The token needs issue read or write access for the operation you choose.
 
 ```powershell
+gx issue list [-Label bug] [-Count 25]
+gx issue open 42
 gx issue create -Title 'Feature request' -Body 'The requested behaviour' -Label feature -Assigned sgkens -Priority medium -DryRun
 gx issue pull 42
+gx issue push -File gx-issue-42.md
 gx issue create -File issue-draft.md
 ```
 
-Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`. The file contains JSON front matter between `---` lines and the original Markdown description below. A draft can use `title`, `labels`, `assigned`, and `priority` in front matter. Explicit create options override the corresponding draft fields. `create` always opens a new issue.
+`list` displays open issue IDs, titles, and labels (skipping pull requests). `open <number>` pulls the issue Markdown file if not already present (or with `-Force`) and opens it in `$env:GX_EDITOR`, `$env:VISUAL`, `$env:EDITOR`, or `git core.editor`. `push` updates the remote issue from edited Markdown front matter and body. Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`.
+
+#### `gx mr`
+
+List, create, or update Merge Requests (GitLab) or Pull Requests (GitHub, Gitea, Forgejo) via provider APIs using the same token configuration as `gx issue`.
+
+```powershell
+gx mr list [-Count 25]
+gx mr create [-Title "feat: add list"] [-Body "Details"] [-Base main]
+gx mr update 7 [-Title "fix: CI"] [-Body "Updated"]
+```
+
+#### `gx changelog`
+
+Generate or prepend Conventional Commit release notes grouped into `Breaking Changes`, `Features`, `Fixes`, `Performance`, `Refactors`, `Documentation`, and `Other`.
+
+```powershell
+gx changelog
+gx changelog -Base v0.1.0 -To v0.2.0
+gx changelog -File CHANGELOG.md -Name v0.2.0
+```
 
 ### diagnose
 

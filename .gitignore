@@ -5,3 +5,7 @@ testResults.xml
 *.clixml
 *.log
 devtracker-pending.md
+context-source/
+docs/node_modules/
+docs/dist/
+docs/.astro/

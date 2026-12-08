@@ -1,0 +1,50 @@
+---
+title: Getting Started
+description: Install GX, configure your token environment variables, and run your first commands.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+## Requirements
+
+- **PowerShell 7.3+** (`pwsh`) on Linux, macOS, or Windows
+- **Git** on `PATH`
+- Optional: `jq` for pretty-printed `-Json` output
+
+## Load GX in your session
+
+<Tabs>
+  <TabItem label="Module / Dot-source">
+    ```powershell
+    . ./gx.ps1
+    gx -Help
+    ```
+  </TabItem>
+  <TabItem label="Direct script">
+    ```powershell
+    ./gx.ps1 status
+    ./gx.ps1 commit "feat(cli): add parser" -AddAll
+    ```
+  </TabItem>
+  <TabItem label="Shell wrapper">
+    ```bash
+    ./gx status
+    ./gx issue list
+    ```
+  </TabItem>
+</Tabs>
+
+## Common flags everywhere
+
+| Flag | Behaviour |
+| --- | --- |
+| `-DryRun` | Preview mutating Git/API commands without changing state |
+| `-PassThru` | Return structured `[pscustomobject]` (`Mode`, `Ok`, `ExitCode`, `Rows`, `Data`) |
+| `-Json` | Emit machine-readable JSON (implies `-Quiet`) |
+| `-Quiet` | Suppress terminal output while keeping exit code and `-PassThru` |
+| `-CommandTrace` | Record every Git command, exit code, and duration |
+| `-Live` / `-IT` | Interactive selection or guided prompt where supported |
+
+:::tip[Next step]
+Run `gx config -Create` to generate `~/.gx.json` and customize your user, providers, palette, and TUI panel settings.
+:::

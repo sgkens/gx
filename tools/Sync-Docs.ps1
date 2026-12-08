@@ -1,0 +1,83 @@
+#Requires -Version 7.3
+param(
+    [switch]$VerifyReadme
+)
+
+$ErrorActionPreference = 'Stop'
+$root = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($PSScriptRoot, '..'))
+$gxPath = [System.IO.Path]::Combine($root, 'gx.ps1')
+$readmePath = [System.IO.Path]::Combine($root, 'README.md')
+$docsRoot = [System.IO.Path]::Combine($root, 'docs', 'src', 'content', 'docs', 'commands')
+
+. $gxPath
+
+$readmeText = [System.IO.File]::ReadAllText($readmePath)
+$missingReadme = @()
+
+foreach ($mode in ($script:GxDocs.Keys | Sort-Object)) {
+    $doc = $script:GxDocs[$mode]
+    $group = $doc.Group
+    $dir = [System.IO.Path]::Combine($docsRoot, $group)
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+
+    if ($readmeText -notmatch ("(?m)^#### ``gx " + [regex]::Escape($mode) + "``")) {
+        $missingReadme += $mode
+    }
+
+    $order = [int][Math]::Round([double]$doc.Order * 10)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('---')
+    $lines.Add("title: gx $mode")
+    $lines.Add("description: `"$($doc.Summary.Replace('"', '\"'))`"")
+    $lines.Add('sidebar:')
+    $lines.Add("  order: $order")
+    $lines.Add('---')
+    $lines.Add('')
+    $lines.Add($doc.Summary + '.')
+    $lines.Add('')
+    $lines.Add('## Usage')
+    $lines.Add('')
+    $lines.Add('```powershell')
+    foreach ($u in @($doc.Usage)) { $lines.Add($u) }
+    $lines.Add('```')
+
+    if ($doc.Options -and $doc.Options.Count) {
+        $lines.Add('')
+        $lines.Add('## Options')
+        $lines.Add('')
+        $lines.Add('| Option | Description |')
+        $lines.Add('| --- | --- |')
+        foreach ($opt in $doc.Options) {
+            $k = "$($opt[0])".Replace('|', '\|')
+            $v = "$($opt[1])".Replace('|', '\|')
+            $lines.Add("| ``$k`` | $v |")
+        }
+    }
+
+    if ($doc.Examples -and $doc.Examples.Count) {
+        $lines.Add('')
+        $lines.Add('## Examples')
+        $lines.Add('')
+        $lines.Add('```powershell')
+        foreach ($ex in $doc.Examples) { $lines.Add($ex) }
+        $lines.Add('```')
+    }
+
+    if ($doc.Notes -and $doc.Notes.Count) {
+        $lines.Add('')
+        $lines.Add('## Notes')
+        $lines.Add('')
+        foreach ($n in $doc.Notes) { $lines.Add("- $n") }
+    }
+
+    $outPath = [System.IO.Path]::Combine($dir, "$mode.md")
+    [System.IO.File]::WriteAllText($outPath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+}
+
+if ($VerifyReadme -and $missingReadme.Count) {
+    throw "README.md SOT is missing sections for: $($missingReadme -join ', ')"
+}
+
+Write-Host "Synced $($script:GxDocs.Count) command doc(s) to $docsRoot"
