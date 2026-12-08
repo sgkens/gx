@@ -1868,9 +1868,25 @@ Describe 'gx' {
             New-Linked 't-new' | Out-Null
             (gx tag v0.1.0 -PassThru -Quiet).Ok | Should -BeTrue
             (git cat-file -t v0.1.0) | Should -Be 'tag'
-            (git tag -l --format='%(contents:subject)' v0.1.0) | Should -Be 'Release v0.1.0'
+            (git tag -l --format='%(contents:subject)' v0.1.0) | Should -Be 'snapshot'
             gx tag v0.2.0 -Message 'the second' -Quiet
             (git tag -l --format='%(contents:subject)' v0.2.0) | Should -Be 'the second'
+        }
+        It 'marks only the SemVer release qualifier as release by default' {
+            New-Linked 't-release-annotation' | Out-Null
+            foreach ($name in 'v1.2.3-release', '1.2.3-release+ci.4') {
+                (gx tag $name -Quiet -PassThru).Ok | Should -BeTrue
+                (git tag -l --format='%(contents:subject)' $name) | Should -Be 'release'
+            }
+            foreach ($name in 'v1.2.3-prerelease', 'v1.2.3-alpha.release', 'v1.2.3-release.1', 'nightly-release') {
+                (gx tag $name -Quiet -PassThru).Ok | Should -BeTrue
+                (git tag -l --format='%(contents:subject)' $name) | Should -Be 'snapshot'
+            }
+        }
+        It 'uses custom annotation text even for release tags and keeps the legacy message option' {
+            New-Linked 't-custom-annotation' | Out-Null
+            (gx tag v2.0.0-release -Annotation 'Release notes for v2' -Message 'legacy text' -Quiet -PassThru).Ok | Should -BeTrue
+            (git tag -l --format='%(contents:subject)' v2.0.0-release) | Should -Be 'Release notes for v2'
         }
         It '-Lightweight makes a lightweight tag' {
             New-Linked 't-lw' | Out-Null
@@ -1886,6 +1902,7 @@ Describe 'gx' {
             git tag -a v1.2.3 -m x; git tag -a v1.0.0 -m old; git tag -a v1.2.3-rc1 -m pre
             (gx tag -Bump $Kind -PassThru -Quiet).Ok | Should -BeTrue
             (git tag -l $Want) | Should -Be $Want
+            (git tag -l --format='%(contents:subject)' $Want) | Should -Be 'snapshot'
         }
         It '-Bump starts a series when there are no tags, and keeps the "v" style' {
             New-Linked 't-first' | Out-Null

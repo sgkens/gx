@@ -119,7 +119,7 @@
    undo     soft-undo the last commit(s): changes stay staged
              ☾ -Count -Force ☽
    tag      list tags and unreleased commits, create annotated tags, bump semver
-             ☾ -Bump -Message -Lightweight -Base -Push -Force -Count ☽
+             ☾ -Bump -Annotation -Message -Lightweight -Base -Push -Force -Count ☽
    log      graph log in the same palette; Compact or Full metadata
              ☾ -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager ☽
    diff     working tree, staged, branch-vs-main or ref-vs-ref, with moved-line colouring
@@ -563,7 +563,7 @@ List tags and unreleased commits, create annotated tags, bump semver.
 
 ```powershell
 gx tag
-gx tag <name> [-Message text] [-Push]
+gx tag <name> [-Annotation text] [-Push]
 gx tag -Bump patch|minor|major [-Push]
 gx tag -Delete <name> [-Push -Force]
 ```
@@ -571,7 +571,8 @@ gx tag -Delete <name> [-Push -Force]
 | Option          |                                                                       |
 | --------------- | --------------------------------------------------------------------- |
 | `-Bump kind`    | next version from the highest v1.2.3-style tag (keeps a v prefix)     |
-| `-Message text` | annotation (default "Release <name>")                                 |
+| `-Annotation text` | custom annotation. Defaults to `snapshot`, or `release` for a SemVer tag with the `-release` suffix |
+| `-Message text` | existing option for a custom annotation. `-Annotation` takes precedence when both are supplied |
 | `-Lightweight`  | lightweight tag instead of annotated                                  |
 | `-Base ref`     | tag a commit other than HEAD                                          |
 | `-Push`         | push the tag                                                          |
@@ -581,7 +582,8 @@ gx tag -Delete <name> [-Push -Force]
 ```powershell
 gx tag
 gx tag -Bump minor -Push
-gx tag v2.0.0 -Message "The big one" -Push
+gx tag v2.0.0-release
+gx tag v2.0.1 -Annotation "Fixes the export workflow" -Push
 ```
 
 > The list ends with how many commits are unreleased since the last tag, which is your changelog starting point.

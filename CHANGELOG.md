@@ -43,6 +43,7 @@ All notable changes to `gx` are recorded in this file.
 
 - `gx status` groups staged, unstaged, untracked, and conflicted paths, with configurable colours for file states and config labels.
 - Interactive help joins its section headings to the panel border with matching divider glyphs and colours.
+- Annotated tags default to `snapshot` or `release` based on the SemVer qualifier and accept custom text via `-Annotation`.
 
 ## 0.1.0
 

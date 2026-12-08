@@ -142,6 +142,7 @@ param(
     [switch]$Intent,
     [ValidateSet('major', 'minor', 'patch')]
     [string]$Bump,
+    [string]$Annotation,
     [switch]$Lightweight,
 
     [switch]$Create,
@@ -5512,8 +5513,14 @@ function _GxTag {
 
     $ta = @('tag')
     if ($exists) { $ta += '-f' }
-    if (-not $o.Lightweight) { $ta += @('-a', '-m', (_GxFirst $o.Message "Release $name")) }
-    $ta += @('--', $name)
+    if ($o.Lightweight) {
+        $ta += @('--', $name)
+    } else {
+        $defaultAnnotation = if ($name -match '^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-release(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') {
+            'release'
+        } else { 'snapshot' }
+        $ta += @('-a', '-m', (_GxFirst $o.Annotation $o.Message $defaultAnnotation), '--', $name)
+    }
     if ($o.Base) { $ta += $o.Base }
     $t = _GxGit $ta -Mutating
     if (-not $t.Ok) { _GxRow 'fail' 'tag' ($t.Lines | Select-Object -First 1); return }
@@ -6289,16 +6296,16 @@ $script:GxDocs = @{
         Examples = @('gx undo', 'gx undo -Count 2') ; Notes = @('Follows first-parent history and stops if a shallow boundary hides the required parent.') }
     tag = @{ Group = 'everyday'; Order = 10
         Summary  = 'list tags and unreleased commits, create annotated tags, bump semver'
-        Usage    = @('gx tag', 'gx tag <name> [-Message text] [-Push]', 'gx tag -Bump patch|minor|major [-Push]', 'gx tag -Delete <name> [-Push -Force]')
+        Usage    = @('gx tag', 'gx tag <name> [-Annotation text] [-Push]', 'gx tag -Bump patch|minor|major [-Push]', 'gx tag -Delete <name> [-Push -Force]')
         Options  = @(
             @('-Bump kind', 'next version from the highest v1.2.3-style tag (keeps a v prefix)'),
-            @('-Message text', 'annotation (default "Release <name>")'),
+            @('-Annotation / -Message text', 'custom annotation (default snapshot, or release for a SemVer -release tag)'),
             @('-Lightweight', 'lightweight tag instead of annotated'),
             @('-Base ref', 'tag a commit other than HEAD'),
             @('-Push', 'push the tag'),
             @('-Force', 'move an existing tag; with -Delete -Push, delete it on the remote too'),
             @('-Count n', 'how many tags to list (0 = all)'))
-        Examples = @('gx tag', 'gx tag -Bump minor -Push', 'gx tag v2.0.0 -Message "The big one" -Push')
+        Examples = @('gx tag', 'gx tag -Bump minor -Push', 'gx tag v2.0.0-release', 'gx tag v2.0.0 -Annotation "The big one"')
         Notes    = @('The list ends with how many commits are unreleased since the last tag, which is your changelog starting point.') }
     log = @{ Group = 'everyday'; Order = 11
         Summary  = 'graph log in the same palette; Compact or Full metadata'
@@ -6782,6 +6789,7 @@ function gx {
         [switch]$Intent,
         [ValidateSet('major', 'minor', 'patch')]
         [string]$Bump,
+        [string]$Annotation,
         [switch]$Lightweight,
 
         # branch / switch / open / config / ignore
@@ -6950,7 +6958,7 @@ function gx {
                 'Unstage' { _GxUnstage @{ Paths = @($words); Patch = [bool]$Patch } }
                 'Undo'   { _GxUndo @{ Count = $Count; Force = [bool]$Force } }
                 'Tag' {
-                    _GxTag @{ Name = $first; Bump = $Bump; Message = $Message; Lightweight = [bool]$Lightweight; Base = $Base; Push = [bool]$Push
+                    _GxTag @{ Name = $first; Bump = $Bump; Message = $Message; Annotation = $Annotation; Lightweight = [bool]$Lightweight; Base = $Base; Push = [bool]$Push
                               Force = [bool]$Force; Delete = $Delete; Remote = $Remote; Count = $Count }
                 }
                 'Open' {
