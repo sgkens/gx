@@ -3708,14 +3708,17 @@ function _GxPullCore {
     else               { $a += '--ff-only' }
     if ($o.Autostash)  { $a += '--autostash' }
     $r = _GxGit $a -Mutating
+    if ($r.Text -match '(?i)autostash resulted in conflicts') {
+        if ($r.Ok) {
+            _GxRow 'ok' 'pull' $(if ($r.Text -match 'Already up to date') { 'already up to date' } else { 'updated' })
+        }
+        # git may exit 0 or 1 here, and the working tree now has conflict markers
+        _GxRow 'warn' 'autostash' 'your local changes conflicted with the update - resolve the markers; the stash entry is kept (git stash drop when done)'
+        $script:GxOk = $false
+        return $false
+    }
     if ($r.Ok) {
         _GxRow 'ok' 'pull' $(if ($r.Text -match 'Already up to date') { 'already up to date' } else { 'updated' })
-        if ($r.Text -match '(?i)autostash resulted in conflicts') {
-            # git exits 0 here, but the working tree now has conflict markers
-            _GxRow 'warn' 'autostash' 'your local changes conflicted with the update - resolve the markers; the stash entry is kept (git stash drop when done)'
-            $script:GxOk = $false
-            return $false
-        }
         return $true
     }
     if     ($r.Text -match '(?i)not possible to fast-forward|diverging branches|cannot fast-forward') {
