@@ -23,6 +23,7 @@
         - [`gx branch`](#gx-branch)
         - [`gx switch`](#gx-switch)
         - [`gx rebase`](#gx-rebase)
+        - [`gx add`](#gx-add)
         - [`gx stage`](#gx-stage)
         - [`gx unstage`](#gx-unstage)
         - [`gx undo`](#gx-undo)
@@ -37,6 +38,8 @@
         - [`gx mirror`](#gx-mirror)
         - [`gx ignore`](#gx-ignore)
         - [`gx config`](#gx-config)
+        - [`gx gitconfig`](#gx-gitconfig)
+        - [`gx issue`](#gx-issue)
     - [diagnose](#diagnose)
         - [`gx check`](#gx-check)
         - [`gx doctor`](#gx-doctor)
@@ -85,9 +88,9 @@
 ```
 ❯ ./gx help || im gx; gx help || iex https://raw.githubusercontent.com/sgkens/gx/main/gx.ps1 help;
 
-  ▄▀▀▀█ ▀▄ ▄▀     Git Executor (GX) v0.0.0 prerelease
+  ▄▀▀▀█ ▀▄ ▄▀     Git Executor (GX) v0.2.0 prerelease
   █   █  ▄▀▄  ▄▄  personal git QOL
-   ▀▀▀█ ▀   ▀ ▀▀  git-only | no API calls | PowerShell 7.3+
+   ▀▀▀█ ▀   ▀ ▀▀  Git workflows and issues | PowerShell 7.3+
    ▀▀▀            config: /home/sgkens/.gx.json  (none)
 
  usage   gx [mode] [words...] [options]     gx <mode> -Help  |  gx help <mode>
@@ -95,53 +98,59 @@
 
  ░░░▌ Everyday ░
    status   branch, ahead/behind, changes, stash, in-progress state, remotes and auth
-             params  -Detail
+             ☾ -Detail ☽
    commit   git commit -m with a conventional prefix, a staged summary and a secrets guard
-             params  -Type -Scope -Body -Add -AddAll -Tracked -Amend -Push -Force -NoVerify -Signoff -NoGuard
+             ☾ -Type -Scope -Body -Add -AddAll -Tracked -Amend -Push -Force -NoVerify -Signoff -NoGuard ☽
    push     push with a commit preview; sets the upstream on a new branch
-             params  -Mr -CiSkip -Open -Tags -Force -Remote
+             ☾ -Mr -CiSkip -Open -Tags -Force -Remote ☽
    pull     fast-forward only by default; says what to do when the branches diverged
-             params  -Rebase -Merge -Autostash
+             ☾ -Rebase -Merge -Autostash ☽
    sync     fetch --prune, fast-forward if that is safe, report where you stand
-             params  -All -Push -Rebase -Merge
+             ☾ -All -Push -Rebase -Merge ☽
    branch   list branches with tracking state; clean up merged or gone ones
-             params  -All -Clean -Delete -Force
+             ☾ -All -Clean -Delete -Force ☽
    switch   pick or switch branches, tracking a remote branch or creating a new one
-             params  -Create -Base
+             ☾ -Create -Base ☽
+   rebase   replay the current branch safely onto a base, with guided conflict recovery
+             ☾ -Autostash -Interactive -UpdateRefs -Continue -Skip -Abort ☽
+   stage    stage selected changes, tracked changes, everything, or intent-to-add paths
+             ☾ -All -Tracked -Patch -Intent ☽
+   unstage  remove paths or selected hunks from the index while preserving worktree content
+             ☾ -Patch ☽
    undo     soft-undo the last commit(s): changes stay staged
-             params  -Count -Force
+             ☾ -Count -Force ☽
    tag      list tags and unreleased commits, create annotated tags, bump semver
-             params  -Bump -Message -Lightweight -Base -Push -Force -Count
+             ☾ -Bump -Annotation -Message -Lightweight -Base -Push -Force -Count ☽
    log      graph log in the same palette; Compact or Full metadata
-             params  -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager
+             ☾ -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager ☽
    diff     working tree, staged, branch-vs-main or ref-vs-ref, with moved-line colouring
-             params  -Staged -Main -Base -To -Stat -NameOnly -Word -NoPager
+             ☾ -Staged -Main -Base -To -Stat -NameOnly -Word -NoPager ☽
    open     open the repo, merge requests, issues, pipelines, a branch, a file... in the browser
-             params  -Print -Remote -OriginType
+             ☾ -Print -Remote -OriginType ☽
 
  ░░░▌ Repo Setup ░
    setup    origin (or another remote), push url and the env-reading credential helper
-             params  -OriginType -Server -Name -Namespace -User -Remote -TokenVar -TokenStorage -PushUrl -Push -Force
+             ☾ -OriginType -Server -Name -Namespace -User -Remote -TokenVar -TokenStorage -PushUrl -Push -Force ☽
    init     git init, scaffolds, optional first commit, then setup
-             params  -Message -Push -Gitignore -NoIgnore -Readme -License -Branch
+             ☾ -Message -Push -Gitignore -NoIgnore -Readme -License -Branch ☽
    clone    clone with the env token, then run setup and cd into it
-             params  -Dir -NoCd -Server -OriginType -TokenVar
+             ☾ -Dir -NoCd -Server -OriginType -TokenVar ☽
    mirror   add or refresh a separate "mirror" remote and optionally push to it
-             params  -Push -All -MirrorRefs
+             ☾ -Push -All -MirrorRefs ☽
    ignore   .gitignore templates, added idempotently
-             params  -List
+             ☾ -List ☽
    config   show the effective configuration, or write an example config file
-             params  -Create
+             ☾ -Create ☽
 
  ░░░▌ Diagnose ░
    check    does the token work, and does the repo exist? (git ls-remote, no API)
-             params  -Remote
+             ☾ -Remote ☽
    doctor   versions, identity, credential helpers, token variables and a real credential test
-             params  -Fix -Force
+             ☾ -Fix -Force ☽
    sweep    one table for many repos; finds and migrates plaintext tokens
-             params  -Depth -Detail -Fix -TokenVar -Force
+             ☾ -Depth -Detail -Fix -TokenVar -Force ☽
    semver   next SemVer calculated from Conventional Commits in Git history
-             params  -MinorTypes -PatchTypes
+             ☾ -MinorTypes -PatchTypes ☽
 
  ░░░▌ Everywhere ░
    -DryRun    print the git commands that would change something instead of running them
@@ -254,6 +263,8 @@ Every mode also accepts the common options:
 #### `gx status`
 
 Branch, ahead/behind, changes, stash, in-progress state, remotes and auth.
+
+File changes are grouped under **Staged**, **Unstaged**, **Untracked**, and **Conflicts** when present. A file with staged and unstaged edits appears in both groups. Staged changes, including deletions, are green. Unstaged deletions are red, modifications are orange, and new files are cyan. Set `palette.staged`, `palette.deleted`, `palette.modified`, `palette.created`, or `palette.untracked` in your config to override those colours.
 
 ```powershell
 gx [status] [-Detail Full]
@@ -485,6 +496,19 @@ gx rebase -Continue
 
 Conflicts list each affected file and the exact continue, skip, and abort commands. Interactive rebases require a real terminal. For scripted `-Continue`, explicitly set `GIT_EDITOR` to a non-interactive command.
 
+#### `gx add`
+
+Add literal paths to the index using the same staging engine as `gx stage`.
+
+```powershell
+gx add src/app.ps1
+gx add -Add @('one.txt', 'two words.txt')
+gx add -All
+gx add -Tracked -DryRun
+```
+
+`-AddAll` is another spelling for `-All`. Use `-Tracked` for modifications and deletions of tracked files.
+
 #### `gx stage`
 
 Add selected changes to the index and show what remains.
@@ -553,7 +577,7 @@ List tags and unreleased commits, create annotated tags, bump semver.
 
 ```powershell
 gx tag
-gx tag <name> [-Message text] [-Push]
+gx tag <name> [-Annotation text] [-Push]
 gx tag -Bump patch|minor|major [-Push]
 gx tag -Delete <name> [-Push -Force]
 ```
@@ -561,7 +585,8 @@ gx tag -Delete <name> [-Push -Force]
 | Option          |                                                                       |
 | --------------- | --------------------------------------------------------------------- |
 | `-Bump kind`    | next version from the highest v1.2.3-style tag (keeps a v prefix)     |
-| `-Message text` | annotation (default "Release <name>")                                 |
+| `-Annotation text` | custom annotation. Defaults to `snapshot`, or `release` for a SemVer tag with the `-release` suffix |
+| `-Message text` | existing option for a custom annotation. `-Annotation` takes precedence when both are supplied |
 | `-Lightweight`  | lightweight tag instead of annotated                                  |
 | `-Base ref`     | tag a commit other than HEAD                                          |
 | `-Push`         | push the tag                                                          |
@@ -571,14 +596,15 @@ gx tag -Delete <name> [-Push -Force]
 ```powershell
 gx tag
 gx tag -Bump minor -Push
-gx tag v2.0.0 -Message "The big one" -Push
+gx tag v2.0.0-release
+gx tag v2.0.1 -Annotation "Fixes the export workflow" -Push
 ```
 
 > The list ends with how many commits are unreleased since the last tag, which is your changelog starting point.
 
 #### `gx log`
 
-Graph log with coloured hashes, refs and subjects, soft cyan authors and muted teal dates. Full detail adds indented message bodies with a separate colour.
+Graph log with coloured hashes, refs and subjects, soft cyan authors and muted teal dates. Full detail adds indented message bodies with a separate colour. Interactive log lines wrap inside the panel when borders are visible, and Git handles paging for both framed and plain output.
 
 ```powershell
 gx log [paths] [options]
@@ -605,6 +631,8 @@ gx log -Me -Since 1.week -Grep fix
 ```
 
 > One path uses --follow (renames) and drops the graph.
+
+Panel border, width, padding, title placement and chrome gradient are configurable under `tui`. Set `tui.showBorder` to `false` to hide the frame, `tui.gradient.enabled` to `false` for a palette-coloured border, or `tui.enabled` to `false` for classic output.
 
 #### `gx diff`
 
@@ -676,16 +704,19 @@ gx setup [-Name repo] [-Namespace ns] [-Push] [options]
 | `-TokenStorage`              | Env (default: clean url + helper) \| Url (plaintext, opt-in) \| Manager (your credential manager) |
 | `-PushUrl url`               | separate push url; HTTP credentials require explicit `-TokenStorage Url`                          |
 | `-Push`                      | push -u afterwards                                                                                |
-| `-Force`                     | allow repointing a remote to a different host or repo                                             |
+| `-Force`                     | replace the selected remote's fetch and push defaults when changing host or repo                  |
 
 ```powershell
 gx setup
 gx setup -Push
+gx setup -OriginType github -Force -Push
 gx setup -Remote upstream -Namespace other -Name tool
 gx setup -TokenStorage Url
 ```
 
 > Migrates a remote that still has user:token@ in its URL. Fills user.name/email from the config identity when the repo has none.
+
+An explicit `-OriginType` chooses that provider's host when switching providers. Use `-Server` for an explicit host. On a forced switch, fetch and push go to the new repository unless you supply a separate `-PushUrl`. Setup gives an untracked branch an upstream on the selected remote, and `-Push` publishes the branch through a regular Git push.
 
 #### `gx init`
 
@@ -780,6 +811,7 @@ Show the effective configuration, or write an example config file.
 
 ```powershell
 gx config [-Reload]
+gx config reload
 gx config -Create [-Force]
 ```
 
@@ -793,7 +825,34 @@ gx config
 gx config -Create
 ```
 
-> The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.
+> The file overlays the defaults at the top of gx.ps1. Use `gx config reload` to reread edits in the current PowerShell session. The `pallete` spelling is accepted for existing files. Use `palette` in new files.
+
+#### `gx gitconfig`
+
+Read or edit Git settings at repository or user scope. `-Scope Local` is the default. `set` replaces the key's values, `add` appends a value, and `unset` removes all values for the key. Use `-DryRun` to preview a change.
+
+```powershell
+gx gitconfig list -Scope Global
+gx gitconfig get user.email -Scope Local -Json
+gx gitconfig set pull.ff -Value only -Scope Local
+gx gitconfig add safe.directory -Value /path/to/repo -Scope Global
+gx gitconfig unset pull.ff -Scope Local
+gx gitconfig export -Scope Local -File repo-settings.ps1
+```
+
+`export` emits a replayable PowerShell script and can also write it to `-File`. It preserves repeated values and omits credential helpers, authorization headers, and recognised secrets unless you pass `-IncludeSensitive`. List and get redact those values by default.
+
+#### `gx issue`
+
+Create or download an issue on the fetch repository for `-Remote`, which defaults to `origin`. GitHub, GitLab, Gitea, and Forgejo use their issue APIs. GX looks for the remote's configured token environment variable. Use `-TokenVar` to select another. Map self-hosted servers under `hosts` in GX config. The token needs issue read or write access for the operation you choose.
+
+```powershell
+gx issue create -Title 'Feature request' -Body 'The requested behaviour' -Label feature -Assigned sgkens -Priority medium -DryRun
+gx issue pull 42
+gx issue create -File issue-draft.md
+```
+
+Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`. The file contains JSON front matter between `---` lines and the original Markdown description below. A draft can use `title`, `labels`, `assigned`, and `priority` in front matter. Explicit create options override the corresponding draft fields. `create` always opens a new issue.
 
 ### diagnose
 
@@ -1097,8 +1156,7 @@ gx open ci -Print -PassThru -Quiet | ForEach-Object { $_.Data.url }
 if ((gx commit "wip" -AddAll -PassThru -Quiet).Ok) { gx push -Quiet }
 ```
 
-- `-Quiet` prints nothing but `$LASTEXITCODE` still works. `-Json` implies `-Quiet`. `log` and `diff` stream git's own output
-  and refuse `-Json`.
+- `-Quiet` suppresses GX status rows but preserves the native `log`/`diff` stream; `$LASTEXITCODE` still works. `-Json` implies `-Quiet`, and `log`/`diff` refuse `-Json`.
 - Tokens are masked in `Rows` and `Data` exactly as on screen.
 - Colour: `NO_COLOR` is honoured and output that is redirected to a file/pipe is plain.
 
@@ -1155,7 +1213,7 @@ This setting affects `gx semver`; it does not rename tags or change `gx tag`.
 | `originType`                              | `gitlab` (default), `github`, `gitea`, or `custom`; default for new remotes and bare clone names                               |
 | `tokenHelperShell`                        | `PowerShell` (default, requires `pwsh` on PATH) or `Sh`; re-run `gx setup` to refresh existing helpers                         |
 | `semver.tagSuffix`                        | default literal suffix for `gx semver`; `null` = automatic, `""` = stable tags only; `-TagSuffix` overrides it                 |
-| `providers`                               | `gitlab`/`github`/`gitea` -> `server`, `tokenVar` (the built-in providers only)                                                |
+| `providers`                               | `gitlab`, `github`, `gitea`, or `forgejo` with `server` and `tokenVar`                                                         |
 | `hosts`                                   | map a self-hosted host to a provider, e.g. `"git.corp.example": "gitlab"` (used for token variable, error hints and `gx open`) |
 | `identity`, `identities`                  | `name`/`email` written to a repo's _local_ config on setup/clone/init **only if it has none**; `identities` is per host        |
 | `commitTypes`, `commitTypesAdd`           | replace / extend the allowed conventional-commit types                                                                         |
@@ -1164,7 +1222,8 @@ This setting affects `gx semver`; it does not rename tags or change `gx tag`.
 | `traceLog`                                | file that `-CommandTrace` appends to (same as `$env:GX_TRACE_LOG`)                                                             |
 | `gitignore`                               | `default` templates for `gx init`, and your own `templates`                                                                    |
 | `recommended`                             | the global git settings `gx doctor -Fix` applies (only where unset)                                                            |
-| `palette`                                 | 256-colour codes for ordinary output; `menu` contains live-menu colour and emphasis roles (see below)                         |
+| `palette`                                 | xterm-256 colour codes (0–255) for general output, log, status, and config labels; `menu` contains live-menu colour and emphasis roles (see below) |
+| `tui`                                     | all interactive GX panels: `enabled`, `showBorder`, border style, padding, sizing, title alignment, palette roles, and chrome `gradient` |
 
 The file-status and log accents can be overridden independently: `palette.modified` defaults to `216`
 (pastel orange), `palette.untracked` to `151` (soft green), `palette.author` to `117` (soft cyan), and
@@ -1205,6 +1264,12 @@ properties produce config notes and retain the corresponding defaults.
 Run `gx config -Reload` after editing. The effective menu styles are available in
 `(gx config -Quiet -PassThru).Data.config.MenuPalette`. `NO_COLOR` disables
 colour, bold and italic styling together; selection data and labels stay plain.
+
+Interactive GX messages use command-scoped panels. Native Git output streams between panels. TUI defaults are a rounded border, one cell of padding, terminal width capped at 120 columns, a left-aligned title, and a four-step horizontal cyan-to-magenta gradient around the frame. `width: 0` follows the terminal and `maxWidth: 0` removes the cap. `borderStyle` accepts `Rounded`, `Thin`, or `Double`. Palette roles accept any configured palette key or `none`. Redirected, `-Quiet`, `-Json`, and `-PassThru` output remains unframed.
+
+Set `showBorder: false` to keep the title and content colours with no frame. The default is `true`.
+
+The nested `gradient` object accepts `enabled`, `mode`, `steps` (2–6 colours including both endpoints), `start` and `end` RGB triples, and `colorMode` (`Auto`, `TrueColor`, `Xterm256`). In `Horizontal` mode, the left and right edges match their corners. `Vertical` shades both sides from top to bottom. `PerToken` colours connected shapes, so the connected frame shares one colour. Panel content keeps its own colours. `Auto` uses truecolor when the terminal advertises it and maps the palette to xterm-256 otherwise. `NO_COLOR` disables gradient and palette escapes. `gx config` reports invalid values and shows the effective gradient settings.
 
 Built-in `.gitignore` templates: `secrets os editor powershell node python dotnet hugo jekyll eleventy php rust go`
 (`gx ignore -List`). Blocks are marked `# gx:<name>` so re-applying adds nothing twice.
@@ -1264,12 +1329,12 @@ storage modes, injection validation, second remotes, identity), `init` scaffolds
 `open` URL building per provider, `sweep` including `-Fix`, `log`/`diff`, `clone`/`mirror`, `check`/`doctor`, the help system
 (every mode documented, colour on and off), the scripting surface, running the file directly (argument forwarding, exit codes), command tracing (masking, log file, reset), and parameter completion.
 
-Current command coverage is approximately 85%. GitLab CI runs the suite with an 85% regression floor and separately rejects PSScriptAnalyzer errors.
+GitHub Actions runs Pester and PSScriptAnalyzer on pull requests and pushes to `main` or `develop`. Pester enforces an 85% coverage floor and publishes the test and coverage reports. The analyzer job fails on error-level findings.
 
 ## Design decisions
 
 - **`gx`, not `gitu`:** two keystrokes and not a PowerShell builtin alias.
-- **Git-only.** No provider API means no API token scopes, nothing to rate-limit and one code path for every host.
+- **Git for repository operations.** Setup, push, pull, and check use Git. Issue commands use the selected forge's API.
   The cost: no project creation on GitHub (push-to-create does not exist there) and no MR/PR state; `gx open` gets you to
   the page instead.
 - **Environment-variable helper as the default.** Uses only git's documented credential-helper interface; see above.
@@ -1293,7 +1358,7 @@ Stated plainly, so you know what has and has not been exercised:
 - With `gx commit -Tracked`, the size guard measures files in the working tree. If a Git clean filter can expand a file, stage it first and run `gx commit` so the guard measures the resulting Git blob.
 - `gx sweep` runs repos one after another; on hundreds of repos it takes a while (`status` makes about 15 git calls and `doctor`
   about 20 - measured, not yet optimised).
-- `log` and `diff` stream git's output, so they cannot be returned as objects or `-Json`.
+- `log` streams native Git output when borders are hidden or output is redirected. `diff` always streams native Git output. Use `-NoPager` to bypass Git's pager.
 - CI currently exercises Linux. Windows and macOS behavior still needs runners before claiming full cross-platform verification.
 
 ## Repository layout
@@ -1304,6 +1369,7 @@ Stated plainly, so you know what has and has not been exercised:
 gx.ps1               the tool (dot-source it)
 gx.psm1 / gx.psd1    optional module wrapper and manifest
 gx.example.json      a complete config example (also embedded in gx.ps1 for `gx config -Create`)
+context-source/      TUI design references and source components used during implementation
 tests/gx.Tests.ps1   Pester 5 suite
 tools/Invoke-CI.ps1  Pester and coverage entry point
 LICENSE              MIT license

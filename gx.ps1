@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 
 # ▄▀▀▀█ ▀▄ ▄▀
 # █   █  ▄▀▄  ▄▄  personal git QOL
@@ -11,7 +11,7 @@
 
 .DESCRIPTION
     Dot-source from $PROFILE:   . "$HOME\gx.ps1"
-    Git-only. No API calls. Requires PowerShell 7.3+ (Windows, Linux, macOS).
+    Git workflows and optional hosted issue commands. Requires PowerShell 7.3+ (Windows, Linux, macOS).
 
     Modes (first positional arg or -Mode):
       Status   remotes, auth state per remote, mirror flags          (default)
@@ -60,7 +60,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                  'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                 'Check', 'Doctor', 'Sweep', 'Semver', 'Help')]
+                 'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Help')]
     [string]$Mode,
 
     [Parameter(Position = 1, ValueFromRemainingArguments)]
@@ -68,7 +68,7 @@ param(
 
     [switch]$Help,
 
-    [ValidateSet('gitlab', 'github', 'gitea', 'custom')]
+    [ValidateSet('gitlab', 'github', 'gitea', 'forgejo', 'custom')]
     [string]$OriginType = 'gitlab',
     [string]$Server,
     [string]$Name,
@@ -142,6 +142,7 @@ param(
     [switch]$Intent,
     [ValidateSet('major', 'minor', 'patch')]
     [string]$Bump,
+    [string]$Annotation,
     [switch]$Lightweight,
 
     [switch]$Create,
@@ -150,6 +151,13 @@ param(
     [string]$Delete,
     [switch]$Print,
     [switch]$List,
+    [string]$Key,
+    [AllowEmptyString()][string]$Value,
+    [switch]$IncludeSensitive,
+    [string]$Title,
+    [Alias('Labels')][string[]]$Label,
+    [Alias('Assignee')][string[]]$Assigned,
+    [string]$Priority,
 
     [switch]$Fix,
     [int]$Depth = -1,
@@ -179,7 +187,7 @@ function _GxDefaultConfig {
     Namespace = $null            # else $env:GX_NAMESPACE, else User
     OriginType = 'gitlab'        # default for new remotes; existing hosts are inferred unless -OriginType is explicit
     Branch   = 'main'
-    Hosts    = @{}               # self-hosted host -> gitlab | github | gitea   (config file: "hosts")
+    Hosts    = @{}               # self-hosted host -> gitlab | github | gitea | forgejo
     Identity = $null             # @{ Name; Email } applied to repos that have none (config file: "identity")
     Identities = @{}             # per host
     Roots    = @()               # default folders for gx sweep
@@ -188,7 +196,11 @@ function _GxDefaultConfig {
     TokenHelperShell = 'PowerShell' # PowerShell (pwsh) | Sh; both read process environment variables
     LogCount = 25                # default -Count for Log (0 = unlimited)
     Semver = @{ TagSuffix = $null } # null = automatic tag family; empty string = stable tags only
-    Palette  = @{ label = 39; ok = 114; warn = 214; err = 203; dim = 244; hash = 214; mode = 141; subject = 252; body = 250; modified = 216; untracked = 151; author = 117; date = 109
+    Palette  = @{
+        label = 39; ok = 114; warn = 214; err = 203; dim = 244; hash = 214; mode = 141
+        subject = 252; body = 250; author = 117; date = 109
+        staged = 114; deleted = 203; modified = 216; created = 81; untracked = 151
+        kvBracket = 13; kvKey = 12; kvValue = 8; kvType = 6; kvInfo = 7; kvWarn = 3; kvError = 1
         Menu = @{
             title = @{ Color = 183; Bold = $true; Italic = $false }
             controls = @{ Color = 117; Bold = $true; Italic = $false }
@@ -197,6 +209,26 @@ function _GxDefaultConfig {
             description = @{ Color = 244; Bold = $false; Italic = $true }
             hash = @{ Color = 182; Bold = $false; Italic = $false }
             border = @{ Color = 60; Bold = $false; Italic = $false }
+        }
+    }
+    Tui = @{
+        Enabled      = $true
+        ShowBorder   = $true
+        BorderStyle  = 'Rounded' # Rounded | Thin | Double
+        Padding      = 1
+        Width        = 0         # 0 = terminal width
+        MaxWidth     = 120       # 0 = no cap
+        TitleAlign   = 'Left'    # Left | Center | Right
+        BorderRole   = 'dim'     # palette slot, or none
+        TitleRole    = 'mode'
+        ContentRole  = 'none'
+        Gradient = @{
+            Enabled   = $true
+            Mode      = 'Horizontal' # Horizontal | Vertical | PerToken
+            Steps     = 4            # 2–6 colours, including the endpoints
+            Start     = @(0, 150, 255)
+            End       = @(255, 0, 150)
+            ColorMode = 'Auto'       # Auto | TrueColor | Xterm256
         }
     }
     CommitTypes = @('feat', 'fix', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'chore', 'revert', 'wip', 'deps', 'release')
@@ -223,10 +255,11 @@ function _GxDefaultConfig {
         )
     }
     Providers = @{
-        gitlab = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY'; TokenVarConfigured = $false }
-        github = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY_FGAT_SGKENS'; TokenVarConfigured = $false }
-        gitea  = @{ Server = $null; TokenVar = 'GITEA_API_KEY'; TokenVarConfigured = $false }
-        custom = @{ Server = $null; TokenVar = $null; TokenVarConfigured = $false }
+        gitlab  = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY'; TokenVarConfigured = $false }
+        github  = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY'; TokenVarConfigured = $false }
+        gitea   = @{ Server = $null; TokenVar = 'GITEA_API_KEY'; TokenVarConfigured = $false }
+        forgejo = @{ Server = $null; TokenVar = 'FORGEJO_API_KEY'; TokenVarConfigured = $false }
+        custom  = @{ Server = $null; TokenVar = $null; TokenVarConfigured = $false }
     }
 }
 }
@@ -865,6 +898,200 @@ function Get-SemVer {
 #endregion
 
 #region Terminal palette, formatting and ANSI layout
+function ConvertTo-AsciiTokens {
+
+    <#
+    .SYNOPSIS
+        Tokenizes ASCII art into contiguous glyph regions and renders it with
+        ANSI truecolor gradients.
+
+    .DESCRIPTION
+        Pipeline:
+          1. ConvertTo-AsciiTokens  - pads lines, builds a char grid, and runs a
+             4-connected BFS flood fill over non-whitespace cells to find
+             "tokens" (contiguous shapes/regions). O(width * height), so it's
+             effectively instant even for large art.
+          2. Write-GradientAscii    - walks the token object and paints each
+             cell using 24-bit ANSI color codes, interpolated across whichever
+             axis you choose (Horizontal / Vertical / PerToken).
+
+
+      • Visual Quality & Dimension: Your concept operates in a 2D Grid space (X,Y), allowing true vertical and
+      horizontal gradients across multi-line shapes. The current  New-AsciiGradient  is 1D (linear) and processes
+      text line-by-line.
+      • Performance: The current  New-AsciiGradient  loops through the 256-color palette (Euclidean distance
+      matching) for every single character (O(N × 240)), causing noticeable rendering latency.  New-AsciiHeaderArt
+      writes 24-bit TrueColor directly to the stream (O(Width × Height)), which compiles instantly.
+      • Topological Shading: The 4/8-connectivity BFS flood fill is highly unique—it identifies disconnected text
+      elements (tokens) so you can color each shape individually ( PerToken  mode).
+
+      However, the current module implementation remains superior for maximum compatibility because it uses 8-bit
+      xterm-256 color sequences ( \e[38;5;COLORm ), which are supported on older legacy shells, whereas TrueColor (
+      \e[38;2;R;G;Bm ) requires modern terminal hosts.
+
+    .EXAMPLE
+        $art = @(
+            "(\ "
+            "\'\ "
+            " \'\     __________  "
+            " / '|   ()_________)"
+            " \ '/    \ ~~~~~~~~ \"
+            "   \       \ ~~~~~~   \"
+            "   ==).      \__________\"
+            "  (__)       ()__________)"
+        )
+        $tokens = ConvertTo-AsciiTokens -Lines $art
+        Write-GradientAscii -TokenObject $tokens -Mode PerToken -StartColor 0,180,255 -EndColor 255,60,180
+    #>
+
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)]
+        [string[]]$Lines,
+
+        # 4-connectivity treats diagonal-only touching chars as separate
+        # tokens; 8-connectivity merges them. Use 8 for "loose" line art
+        # like slashes/backslashes that only touch at corners.
+        [ValidateSet(4, 8)]
+        [int]$Connectivity = 8
+    )
+
+    $width  = ($Lines | Measure-Object -Property Length -Maximum).Maximum
+    if (-not $width) { $width = 0 }
+    # Keep a one-line input as string[]; otherwise [0] below returns its first char.
+    $padded = @($Lines | ForEach-Object { $_.PadRight($width) })
+    $height = $padded.Count
+
+    $grid = New-Object 'char[][]' $height
+    for ($y = 0; $y -lt $height; $y++) { $grid[$y] = $padded[$y].ToCharArray() }
+
+    $visited = New-Object 'bool[,]' $height, $width
+    $tokenId = 0
+    $tokens  = [System.Collections.Generic.List[object]]::new()
+
+    $dirs4 = @(@(0,1), @(0,-1), @(1,0), @(-1,0))
+    $dirs8 = $dirs4 + @(@(1,1), @(1,-1), @(-1,1), @(-1,-1))
+    $dirs  = if ($Connectivity -eq 8) { $dirs8 } else { $dirs4 }
+
+    for ($y = 0; $y -lt $height; $y++) {
+        for ($x = 0; $x -lt $width; $x++) {
+            if ($visited[$y, $x]) { continue }
+            $ch = $grid[$y][$x]
+            if ($ch -eq ' ' -or $ch -eq "`t") { $visited[$y, $x] = $true; continue }
+
+            # BFS flood fill - each cell is visited exactly once total
+            $queue = [System.Collections.Generic.Queue[object]]::new()
+            $queue.Enqueue(@($y, $x))
+            $visited[$y, $x] = $true
+            $cells   = [System.Collections.Generic.List[object]]::new()
+            $charSet = [System.Collections.Generic.HashSet[char]]::new()
+            $minX = $maxX = $x
+            $minY = $maxY = $y
+
+            while ($queue.Count -gt 0) {
+                $cy, $cx = $queue.Dequeue()
+                $cells.Add(@($cy, $cx))
+                [void]$charSet.Add($grid[$cy][$cx])
+                if ($cx -lt $minX) { $minX = $cx }
+                if ($cx -gt $maxX) { $maxX = $cx }
+                if ($cy -lt $minY) { $minY = $cy }
+                if ($cy -gt $maxY) { $maxY = $cy }
+
+                foreach ($d in $dirs) {
+                    $ny = $cy + $d[0]; $nx = $cx + $d[1]
+                    if ($ny -ge 0 -and $ny -lt $height -and $nx -ge 0 -and $nx -lt $width -and -not $visited[$ny, $nx]) {
+                        $g = $grid[$ny][$nx]
+                        if ($g -ne ' ' -and $g -ne "`t") {
+                            $visited[$ny, $nx] = $true
+                            $queue.Enqueue(@($ny, $nx))
+                        }
+                    }
+                }
+            }
+
+            $tokens.Add([pscustomobject]@{
+                Id          = $tokenId++
+                Cells       = $cells
+                BoundingBox = [pscustomobject]@{ X = $minX; Y = $minY; W = ($maxX - $minX + 1); H = ($maxY - $minY + 1) }
+                CharCount   = $cells.Count
+                CharSet     = -join $charSet
+            })
+        }
+    }
+
+    [pscustomobject]@{
+        Width  = $width
+        Height = $height
+        Lines  = $padded
+        Tokens = $tokens
+    }
+}
+
+function Get-GradientColor {
+    param([double]$T, [int[]]$Start, [int[]]$End)
+    $r = [int]($Start[0] + ($End[0] - $Start[0]) * $T)
+    $g = [int]($Start[1] + ($End[1] - $Start[1]) * $T)
+    $b = [int]($Start[2] + ($End[2] - $Start[2]) * $T)
+    "$r;$g;$b"
+}
+
+function Write-GradientAscii {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $TokenObject,
+        [int[]]$StartColor = @(0, 150, 255),
+        [int[]]$EndColor   = @(255, 0, 150),
+        [ValidateSet('Horizontal', 'Vertical', 'PerToken')]
+        [string]$Mode = 'Horizontal'
+    )
+
+    $esc = [char]27
+    $colorMap = New-Object 'string[,]' $TokenObject.Height, $TokenObject.Width
+
+    switch ($Mode) {
+        'Horizontal' {
+            foreach ($token in $TokenObject.Tokens) {
+                foreach ($cell in $token.Cells) {
+                    $y, $x = $cell
+                    $t = if ($TokenObject.Width -gt 1) { $x / ($TokenObject.Width - 1) } else { 0 }
+                    $colorMap[$y, $x] = Get-GradientColor -T $t -Start $StartColor -End $EndColor
+                }
+            }
+        }
+        'Vertical' {
+            foreach ($token in $TokenObject.Tokens) {
+                foreach ($cell in $token.Cells) {
+                    $y, $x = $cell
+                    $t = if ($TokenObject.Height -gt 1) { $y / ($TokenObject.Height - 1) } else { 0 }
+                    $colorMap[$y, $x] = Get-GradientColor -T $t -Start $StartColor -End $EndColor
+                }
+            }
+        }
+        'PerToken' {
+            $maxId = [Math]::Max(1, ($TokenObject.Tokens.Count - 1))
+            foreach ($token in $TokenObject.Tokens) {
+                $tColor = Get-GradientColor -T ($token.Id / $maxId) -Start $StartColor -End $EndColor
+                foreach ($cell in $token.Cells) {
+                    $y, $x = $cell
+                    $colorMap[$y, $x] = $tColor
+                }
+            }
+        }
+    }
+
+    for ($y = 0; $y -lt $TokenObject.Height; $y++) {
+        $sb = [System.Text.StringBuilder]::new()
+        for ($x = 0; $x -lt $TokenObject.Width; $x++) {
+            $c = $TokenObject.Lines[$y][$x]
+            if ($colorMap[$y, $x]) {
+                [void]$sb.Append("$esc[38;2;$($colorMap[$y,$x])m$c$esc[0m")
+            } else {
+                [void]$sb.Append($c)
+            }
+        }
+        Write-Host $sb.ToString()
+    }
+}
 function Get-TerminalPalette {
     <#
      _____                   _
@@ -1093,34 +1320,25 @@ function New-Kvinc {
 
     $esc = [char]27
     $reset = "$esc[0m"
-    $utility = @{
-        kvinc_bracket_color  = "95"
-        kvinc_bracket_format = ";1"
-        kvinc_type_color     = "90"
-        kvinc_type_format    = ";1"
-        kvinc_key_color      = "94"
-        kvinc_key_format     = ";1"
-        kvinc_value_color    = "90"
-        kvinc_value_format   = ";1"
-    }
-
-    $brkStart = "$esc[$($utility.kvinc_bracket_color)$($utility.kvinc_bracket_format)m{$reset"
-    $brkEnd   = "$esc[$($utility.kvinc_bracket_color)$($utility.kvinc_bracket_format)m}$reset"
-    $colKey   = "$esc[$($utility.kvinc_key_color)$($utility.kvinc_key_format)m$keyName$reset"
-    $colColon = "$esc[$($utility.kvinc_bracket_color)$($utility.kvinc_bracket_format)m:$reset"
-    $colVal   = "$esc[$($utility.kvinc_value_color)$($utility.kvinc_value_format)m$KeyValue$reset"
+    $p = $script:GxConfig.Palette
+    $brk = "${esc}[1;38;5;$($p.kvBracket)m"
+    $brkStart = "${brk}{$reset"
+    $brkEnd   = "${brk}}$reset"
+    $colKey   = "${esc}[1;38;5;$($p.kvKey)m$keyName$reset"
+    $colColon = "${brk}:$reset"
+    $colVal   = "${esc}[1;38;5;$($p.kvValue)m$KeyValue$reset"
 
     if ($type -eq 'none') {
         return "$brkStart $colKey $colColon $colVal $brkEnd"
     }
 
     $tagColor = switch ($type) {
-        'inf'  { '37' }
-        'wrn'  { '33' }
-        'err'  { '31' }
-        default { '36' }
+        'inf'   { $p.kvInfo }
+        'wrn'   { $p.kvWarn }
+        'err'   { $p.kvError }
+        default { $p.kvType }
     }
-    $colType = "$esc[$tagColor$($utility.kvinc_type_format)m$($type.ToUpper())$reset ≡"
+    $colType = "${esc}[1;38;5;${tagColor}m$($type.ToUpper())$reset ≡"
 
     return "$brkStart $colType $colKey $colColon $colVal $brkEnd"
 }
@@ -1657,14 +1875,281 @@ function _GxItalic {
     return ('{0}[3m{1}{0}[23m' -f [char]27, $Text)
 }
 
+function _GxTuiGlyphs {
+    param([string]$Style = 'Rounded')
+    switch ($Style) {
+        'Double' { return @{ TopLeft = '╔'; TopRight = '╗'; BottomLeft = '╚'; BottomRight = '╝'; Horizontal = '═'; Vertical = '║'; LeftJoin = '╠'; RightJoin = '╣' } }
+        'Thin'   { return @{ TopLeft = '┌'; TopRight = '┐'; BottomLeft = '└'; BottomRight = '┘'; Horizontal = '─'; Vertical = '│'; LeftJoin = '├'; RightJoin = '┤' } }
+        default  { return @{ TopLeft = '╭'; TopRight = '╮'; BottomLeft = '╰'; BottomRight = '╯'; Horizontal = '─'; Vertical = '│'; LeftJoin = '├'; RightJoin = '┤' } }
+    }
+}
+
+function _GxTuiRole {
+    param([string]$Role, [string]$Text)
+    if (-not $script:GxColorOn -or -not $Role -or $Role -eq 'none') { return $Text }
+    $colour = $script:GxConfig.Palette[$Role]
+    if ($null -ne $colour) { return _GxC ([int]$colour) $Text }
+    return $Text
+}
+
+function _GxRgbToXterm {
+    param([int]$R, [int]$G, [int]$B)
+    $ri = [Math]::Round($R / 255.0 * 5); $gi = [Math]::Round($G / 255.0 * 5); $bi = [Math]::Round($B / 255.0 * 5)
+    return [int](16 + (36 * $ri) + (6 * $gi) + $bi)
+}
+
+function _GxGradientLines {
+    param([string[]]$Lines)
+    $raw = @($Lines)
+    $g = $script:GxConfig.Tui.Gradient
+    if (-not $script:GxColorOn -or -not $g.Enabled -or -not $raw.Count) {
+        return $raw
+    }
+
+    $tokens = ConvertTo-AsciiTokens -Lines $raw -Connectivity 8
+    $map = New-Object 'string[,]' $tokens.Height, $tokens.Width
+    $trueColor = $g.ColorMode -eq 'TrueColor' -or ($g.ColorMode -eq 'Auto' -and ($env:COLORTERM -match 'truecolor|24bit' -or $env:TERM -match 'direct'))
+    $lastStep = $g.Steps - 1
+    $codes = for ($step = 0; $step -le $lastStep; $step++) {
+        $rgb = Get-GradientColor -T ($step / $lastStep) -Start $g.Start -End $g.End
+        if ($trueColor) { "38;2;$rgb" }
+        else {
+            $red, $green, $blue = $rgb -split ';'
+            '38;5;' + (_GxRgbToXterm $red $green $blue)
+        }
+    }
+    foreach ($token in $tokens.Tokens) {
+        foreach ($cell in $token.Cells) {
+            $y, $x = $cell
+            switch ($g.Mode) {
+                'Vertical' { $t = if ($tokens.Height -gt 1) { $y / ($tokens.Height - 1) } else { 0 } }
+                'PerToken' { $t = if ($tokens.Tokens.Count -gt 1) { $token.Id / ($tokens.Tokens.Count - 1) } else { 0 } }
+                default    { $t = if ($tokens.Width -gt 1) { $x / ($tokens.Width - 1) } else { 0 } }
+            }
+            $step = [int][Math]::Round($t * $lastStep, [MidpointRounding]::AwayFromZero)
+            $map[$y, $x] = $codes[$step]
+        }
+    }
+
+    $esc = [char]27
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($y = 0; $y -lt $tokens.Height; $y++) {
+        $sb = [System.Text.StringBuilder]::new()
+        $active = ''
+        for ($x = 0; $x -lt $tokens.Width; $x++) {
+            $code = $map[$y, $x]
+            if ($code -ne $active) {
+                if ($active) { [void]$sb.Append("$esc[0m") }
+                if ($code) { [void]$sb.Append("$esc[${code}m") }
+                $active = $code
+            }
+            [void]$sb.Append($tokens.Lines[$y][$x])
+        }
+        if ($active) { [void]$sb.Append("$esc[0m") }
+        $out.Add($sb.ToString().TrimEnd())
+    }
+    return $out.ToArray()
+}
+
+function _GxWrapPanelLine {
+    param([string]$Text, [int]$Width)
+    $esc = [char]27
+    $row = [System.Text.StringBuilder]::new()
+    $style = ''
+    $cells = 0
+    $sgr = [regex]'\G\x1B\[[0-9;]*m'
+    for ($offset = 0; $offset -lt $Text.Length;) {
+        $sequence = $sgr.Match($Text, $offset)
+        if ($sequence.Success) {
+            $value = $sequence.Value
+            $offset += $value.Length
+            if ($value -in @("$esc[0m", "$esc[m")) { $style = '' }
+            else { $style += $value }
+            [void]$row.Append($value)
+            continue
+        }
+        $value = [System.Globalization.StringInfo]::GetNextTextElement($Text, $offset)
+        $offset += $value.Length
+        if ($value -eq "`t") {
+            $size = [Math]::Min($Width, 8 - ($cells % 8))
+            $value = ' ' * $size
+        } else {
+            $size = if ($value.Length -eq 1 -and $value[0] -lt 128) { 1 }
+                    else { $Host.UI.RawUI.LengthInBufferCells($value) }
+        }
+        if ($cells + $size -gt $Width -and $cells) {
+            $row.ToString() + $(if ($style) { "$esc[0m" }) + (' ' * ($Width - $cells))
+            [void]$row.Clear().Append($style)
+            $cells = 0
+        }
+        [void]$row.Append($value)
+        $cells += $size
+    }
+    $row.ToString() + $(if ($style) { "$esc[0m" }) + (' ' * [Math]::Max(0, $Width - $cells))
+}
+
+function _GxPanelLines {
+    param([object[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap)
+    $tui = $script:GxConfig.Tui
+    $glyph = _GxTuiGlyphs $tui.BorderStyle
+    $terminalWidth = _GxTerminalWidth -Minimum 20
+    $width = if ($tui.Width -gt 0) { [int]$tui.Width } else { $terminalWidth }
+    $width = [Math]::Min($width, $terminalWidth)
+    if ($tui.MaxWidth -gt 0) { $width = [Math]::Min($width, [int]$tui.MaxWidth) }
+    $width = [Math]::Max(20, $width)
+    $padding = [Math]::Max(0, [Math]::Min([int]$tui.Padding, 8))
+    $innerWidth = if ($tui.ShowBorder) { $width - 2 } else { $width }
+    $contentWidth = [Math]::Max(1, $innerWidth - (2 * $padding))
+    $inset = ' ' * $padding
+
+    $rendered = [System.Collections.Generic.List[string]]::new()
+    $dividers = @{}
+    foreach ($item in @($Content)) {
+        if ($item -is [hashtable] -and $item.Divider) {
+            # Reserve two rule cells on the left, one on the right, and the label caps.
+            $label = '▌ ' + (_GxClipText $item.Divider ($innerWidth - 7) '…') + ' ▌'
+            $dividers[$rendered.Count] = @{
+                Label = $label
+                Gap = ' ' * $label.Length
+                Left = $glyph.LeftJoin + ($glyph.Horizontal * 2)
+                Right = ($glyph.Horizontal * ($innerWidth - 2 - $label.Length)) + $glyph.RightJoin
+            }
+            $rendered.Add('')
+            continue
+        }
+        foreach ($line in @("$item" -split '\r?\n', 0, 'RegexMatch')) {
+            $masked = _GxMask $line
+            if ($Wrap) {
+                foreach ($wrapped in _GxWrapPanelLine -Text $masked -Width $contentWidth) {
+                    $rendered.Add((_GxTuiRole $tui.ContentRole $wrapped))
+                }
+                continue
+            }
+            $clipped = if ((Get-ClapVisibleLength $masked) -gt $contentWidth) {
+                (Clap-TruncateAnsi $masked ([Math]::Max(0, $contentWidth - 1))) + '…' + $(if ($script:GxColorOn) { "$([char]27)[0m" } else { '' })
+            } else { $masked }
+            $rendered.Add((_GxTuiRole $tui.ContentRole $clipped))
+        }
+    }
+    if (-not $tui.ShowBorder) {
+        if ($Title) {
+            $heading = _GxTuiRole $tui.TitleRole (_GxClipText (_GxMask $Title) $contentWidth '…')
+            $inset + (Pad-AnsiString -Text $heading -Width $contentWidth -Align $tui.TitleAlign).TrimEnd()
+        }
+        foreach ($line in $rendered) { $inset + $line }
+        return
+    }
+
+    if (-not $rendered.Count) { $rendered.Add('') }
+    $titleText = if ($Title) { ' ' + (_GxClipText (_GxMask $Title) ([Math]::Max(1, $innerWidth - 2)) '…') + ' ' } else { '' }
+    $titleLength = $titleText.Length
+    $titleAt = switch ($tui.TitleAlign) {
+        'Center' { [Math]::Max(0, [Math]::Floor(($innerWidth - $titleLength) / 2)) }
+        'Right'  { [Math]::Max(0, $innerWidth - $titleLength - 1) }
+        default  { [Math]::Min(1, [Math]::Max(0, $innerWidth - $titleLength)) }
+    }
+    $leftRule = $glyph.Horizontal * $titleAt
+    $rightRule = $glyph.Horizontal * [Math]::Max(0, $innerWidth - $titleAt - $titleLength)
+    $topPlain = $glyph.TopLeft + $leftRule + $titleText + $rightRule + $glyph.TopRight
+    $bottomPlain = $glyph.BottomLeft + ($glyph.Horizontal * $innerWidth) + $glyph.BottomRight
+    $useGradient = $Gradient -and $script:GxColorOn -and $tui.Gradient.Enabled
+    if ($useGradient) {
+        # Shade the full frame before inserting the independently styled content.
+        $gap = ' ' * $innerWidth
+        $sidePlain = $glyph.Vertical + $gap + $glyph.Vertical
+        $frame = @($topPlain) + (@($sidePlain) * $rendered.Count) + @($bottomPlain)
+        foreach ($i in $dividers.Keys) {
+            $divider = $dividers[$i]
+            $frame[$i + 1] = $divider.Left + $divider.Gap + $divider.Right
+        }
+        $chrome = @(_GxGradientLines $frame)
+        $top = $chrome[0]; $bottom = $chrome[-1]
+    } else {
+        $top = (_GxTuiRole $tui.BorderRole ($glyph.TopLeft + $leftRule)) + (_GxTuiRole $tui.TitleRole $titleText) + (_GxTuiRole $tui.BorderRole ($rightRule + $glyph.TopRight))
+        $bottom = _GxTuiRole $tui.BorderRole $bottomPlain
+        $side = _GxTuiRole $tui.BorderRole $glyph.Vertical
+    }
+
+    $out = [System.Collections.Generic.List[string]]::new()
+    $out.Add($top)
+    for ($i = 0; $i -lt $rendered.Count; $i++) {
+        $divider = $dividers[$i]
+        if ($divider) {
+            $label = _GxTuiRole 'label' $divider.Label
+            if ($useGradient) { $out.Add($chrome[$i + 1].Replace($divider.Gap, $label)) }
+            else {
+                $out.Add((_GxTuiRole $tui.BorderRole $divider.Left) + $label + (_GxTuiRole $tui.BorderRole $divider.Right))
+            }
+            continue
+        }
+        $line = if ($Wrap) { $rendered[$i] } else {
+            Pad-AnsiString -Text $rendered[$i] -Width $contentWidth -Align Left -Truncate
+        }
+        $body = $inset + $line + $inset
+        if ($useGradient) { $out.Add($chrome[$i + 1].Replace($gap, $body)) }
+        else { $out.Add($side + $body + $side) }
+    }
+    $out.Add($bottom)
+    return $out.ToArray()
+}
+
+function _GxWritePanel {
+    param([object[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap, [switch]$PageLog)
+    $lines = @(_GxPanelLines -Content $Content -Title $Title -Gradient:$Gradient -Wrap:$Wrap)
+    if ($PageLog) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $pager = & git config --get pager.log
+        $pagerArgs = @()
+        $enabled = 'true'
+        if ($LASTEXITCODE -eq 0) {
+            $enabled = & git config --type=bool --get pager.log 2>$null
+            if ($LASTEXITCODE -ne 0) { $pagerArgs += @('-c', "core.pager=$pager") }
+        }
+        if ($enabled -ne 'false') {
+            # Git starts its usual pager and the alias forwards the rendered frame to it.
+            $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $lines | & git @pagerArgs --paginate -c 'alias.gx-page=!cat' gx-page
+            return
+        }
+    }
+    foreach ($line in $lines) { Write-Host $line }
+}
+
+function _GxUseTuiPanel {
+    return [bool]($script:GxConfig.Tui.Enabled -and -not $script:GxQuiet -and -not $script:GxPassThru -and -not [Console]::IsOutputRedirected)
+}
+
+function _GxBeginPanel {
+    param([string]$Title)
+    $script:GxPanelTitle = $Title
+    $script:GxPanelBuffer = [System.Collections.Generic.List[object]]::new()
+}
+
+function _GxEmit {
+    param([AllowEmptyString()][string]$Text = '')
+    if ($null -ne $script:GxPanelBuffer) { [void]$script:GxPanelBuffer.Add($Text); return }
+    Write-Host $Text
+}
+
+function _GxFlushPanel {
+    param([switch]$IncludeEmpty, [switch]$Wrap, [switch]$PageLog)
+    if ($null -eq $script:GxPanelBuffer) { return }
+    $content = $script:GxPanelBuffer.ToArray()
+    $title = $script:GxPanelTitle
+    $script:GxPanelBuffer = $null
+    if ($IncludeEmpty -or $content.Count) {
+        _GxWritePanel -Title $title -Content $content -Gradient -Wrap:$Wrap -PageLog:$PageLog
+    }
+}
+
 function _GxTerminalWidth {
-    param([int]$Fallback = 120)
-    if ([Console]::IsOutputRedirected) { return [Math]::Min(240, [Math]::Max(60, $Fallback)) }
+    param([int]$Fallback = 120, [int]$Minimum = 60)
+    if ([Console]::IsOutputRedirected) { return [Math]::Min(240, [Math]::Max($Minimum, $Fallback)) }
     try {
         $width = [Console]::WindowWidth
-        if ($width -gt 0) { return [Math]::Min(240, [Math]::Max(60, $width)) }
+        if ($width -gt 0) { return [Math]::Min(240, [Math]::Max($Minimum, $width)) }
     } catch {}
-    return [Math]::Min(240, [Math]::Max(60, $Fallback))
+    return [Math]::Min(240, [Math]::Max($Minimum, $Fallback))
 }
 
 function _GxClipText {
@@ -1712,7 +2197,7 @@ function _GxRow {
     }
     $shownValue = if ($PSBoundParameters.ContainsKey('DisplayValue')) { _GxMask $DisplayValue } else { $mv }
     $shownValue = _GxStyleMissingValue $shownValue
-    Write-Host (Clap -Strings (' [' + (_GxC $col $tag) + ']'), (_GxC $p.label $Label), $shownValue -Width 7, 16, 0 -Separator ' ')
+    _GxEmit (Clap -Strings (' [' + (_GxC $col $tag) + ']'), (_GxC $p.label $Label), $shownValue -Width 7, 16, 0 -Separator ' ')
 }
 
 function _GxCommitDisplay {
@@ -1728,23 +2213,27 @@ function _GxLine {
     if ($script:GxQuiet) { return }
     $masked = _GxMask $Text
     $p = $script:GxConfig.Palette
-    if ($Commit) { Write-Host ('        ' + (_GxCommitDisplay $masked)) }
-    else { Write-Host ('        ' + (_GxC $p.dim $masked)) }
+    if ($Commit) { _GxEmit ('        ' + (_GxCommitDisplay $masked)) }
+    else { _GxEmit ('        ' + (_GxC $p.dim $masked)) }
 }
 
 function _GxOut {
     # raw (already coloured) line, masked, respecting -Quiet
     param([string]$Text)
     if ($script:GxQuiet) { return }
-    Write-Host (_GxMask $Text)
+    _GxEmit (_GxMask $Text)
 }
 
 function _GxHeader {
     param([string]$Mode, [string]$Extra = '')
     if ($script:GxQuiet) { return }
     $p = $script:GxConfig.Palette
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'gx') + '  ' + (_GxC $p.mode $Mode.ToLower()) + '  ' +
+    if ($null -ne $script:GxPanelBuffer) {
+        $script:GxPanelTitle = "gx $($Mode.ToLower())" + $(if ($Extra) { '  ▸  ' + (_GxMask $Extra) } else { '' })
+        return
+    }
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'gx') + '  ' + (_GxC $p.mode $Mode.ToLower()) + '  ' +
         (_GxC $p.dim ([string][char]0x25B8)) + ' ' + (_GxMask $Extra))
 }
 #endregion
@@ -1824,8 +2313,8 @@ function _GxTrace {
     $meta = if ($Kind -eq 'dry') { 'not run' } elseif ($gitKind) { ('exit {0}  {1,5} ms' -f $Code, $Ms) } else { '' }
     $dirPart = if ($script:GxDir) { ' ' + (_GxC $p.dim "(in $dir)") } else { '' }
     $line = Clap -Strings ('  [' + (_GxC $p.dim 'trace') + ']'), (_GxC $p.dim ('#' + $rec.Seq.ToString('00'))), (_GxC $col $Kind), (_GxC $col $meta), ($cmd + $dirPart) -Width 9, 3, 5, 16, 0 -Separator ' '
-    Write-Host $line.TrimEnd()
-    foreach ($e in $err) { Write-Host ('                 ' + (_GxC $col '! ') + $e) }
+    _GxEmit $line.TrimEnd()
+    foreach ($e in $err) { _GxEmit ('                 ' + (_GxC $col '! ') + $e) }
 }
 
 function _GxTraceSummary {
@@ -1840,9 +2329,9 @@ function _GxTraceSummary {
     $nzW = @($nz | Where-Object { $_.Kind -ne 'read' }).Count
     $rd = @($git | Where-Object Kind -eq 'read').Count; $wr = @($git | Where-Object Kind -eq 'write').Count
     $lv = @($git | Where-Object Kind -eq 'live').Count; $dr = @($git | Where-Object Kind -eq 'dry').Count
-    Write-Host ('  [' + (_GxC $p.dim 'trace') + '] ' + "$($git.Count) git command(s): $rd read, $wr write, $lv live, $dr dry-run (not executed); " +
+    _GxEmit ('  [' + (_GxC $p.dim 'trace') + '] ' + "$($git.Count) git command(s): $rd read, $wr write, $lv live, $dr dry-run (not executed); " +
                 $(if ($nz.Count) { _GxC $(if ($nzW) { $p.err } else { $p.warn }) "$($nz.Count) exited non-zero" } else { '0 exited non-zero' }) + ", $ms ms in git")
-    if ($nz.Count -and -not $nzW) { Write-Host ('          ' + (_GxC $p.dim '(reads often exit 1 by design: git config --get on an unset key, rev-parse --verify on a missing ref)')) }
+    if ($nz.Count -and -not $nzW) { _GxEmit ('          ' + (_GxC $p.dim '(reads often exit 1 by design: git config --get on an unset key, rev-parse --verify on a missing ref)')) }
 }
 
 function _GxGitOutputLine {
@@ -1855,7 +2344,7 @@ function _GxGitOutputLine {
 
 function _GxGit {
     # Captured git call. -Mutating calls are printed instead of run under -DryRun.
-    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines)
+    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines, [switch]$PreserveSgr)
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false     # we read exit codes ourselves
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
@@ -1904,7 +2393,15 @@ function _GxGit {
         $code = $LASTEXITCODE
     }
     $sw.Stop()
-    $lines = @($raw | ForEach-Object { _GxGitOutputLine $_ })
+    $lines = @($raw | ForEach-Object {
+        if ($PreserveSgr) {
+            $t = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+            if ($t.Contains("`r")) { $t = ($t -split "`r" | Where-Object { $_ } | Select-Object -Last 1) }
+            if ($null -eq $t) { '' } else { $t -replace '\x1b\[[0-9;?]*[ -/]*(?!m)[@-~]', '' }
+        } else {
+            _GxGitOutputLine $_
+        }
+    })
     if ($script:GxTrace) { _GxTrace $ArgList $(if ($Mutating) { 'write' } else { 'read' }) $code $sw.ElapsedMilliseconds $lines }
     return [pscustomobject]@{ Ok = ($code -eq 0); Code = $code; Lines = $lines; Text = ($lines -join "`n") }
 }
@@ -1912,12 +2409,20 @@ function _GxGit {
 function _GxGitLive {
     # Not captured: git writes to the terminal itself (colour + pager).
     param([string[]]$ArgList)
+    $resumePanel = $null -ne $script:GxPanelBuffer
+    $panelTitle = $script:GxPanelTitle
+    if ($resumePanel) { _GxFlushPanel -IncludeEmpty }
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
     _GxDebugCommand (@($pre) + $ArgList)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & git @pre @ArgList
-    $code = $LASTEXITCODE
-    $sw.Stop()
+    $code = 1
+    try {
+        & git @pre @ArgList
+        $code = $LASTEXITCODE
+    } finally {
+        $sw.Stop()
+        if ($resumePanel) { _GxBeginPanel $panelTitle }
+    }
     if ($script:GxTrace) { _GxTrace $ArgList 'live' $code $sw.ElapsedMilliseconds }
     if ($code -ne 0) { $script:GxOk = $false }
 }
@@ -1949,7 +2454,7 @@ function _GxCurrentBranch {
 function _GxRemoteUrl {
     # Raw configured url. 'git remote get-url' expands url.<base>.insteadOf, which would hide what is really stored.
     param([string]$Remote)
-    $r = _GxGit @('config', '--get', "remote.$Remote.url")
+    $r = _GxGit @('config', '--get-all', "remote.$Remote.url")
     if ($r.Ok -and $r.Lines.Count) { return $r.Lines[0] }
     return $null
 }
@@ -2010,11 +2515,11 @@ function _GxParseUrl {
 #region Provider and credential setup helpers
 function _GxCheckParts {
     # Values end up in a URL and in a shell helper: validate strictly. Returns @(label, message) or $null.
-    param([string]$Server, [string]$TokenVar, [string]$User, [string]$Ns, [string]$Name)
+    param([string]$Server, [string]$TokenVar, [string]$User, [string]$Ns, [string]$Name, [switch]$NoToken)
     if (-not $Server)   { return @('server', 'unknown server - pass -Server host') }
-    if (-not $TokenVar) { return @('token var', 'pass -TokenVar for a custom provider') }
+    if (-not $TokenVar -and -not $NoToken) { return @('token var', 'pass -TokenVar for a custom provider') }
     if ($Server   -notmatch '^[A-Za-z0-9.-]+(:\d+)?$')                          { return @('server', "invalid: $Server") }
-    if ($TokenVar -notmatch '^[A-Za-z_][A-Za-z0-9_]*$')                         { return @('token var', "invalid: $TokenVar") }
+    if ($TokenVar -and $TokenVar -notmatch '^[A-Za-z_][A-Za-z0-9_]*$')           { return @('token var', "invalid: $TokenVar") }
     if ($User     -notmatch '^[A-Za-z0-9._-]+$')                                { return @('user', "invalid: $User") }
     if ($Ns       -notmatch '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')             { return @('namespace', "invalid: $Ns") }
     if ($Name     -notmatch '^[A-Za-z0-9._-]+$')                                { return @('repo name', "invalid: $Name  (pass -Name)") }
@@ -2024,7 +2529,7 @@ function _GxCheckParts {
 function _GxInferType {
     param([string]$Server, [string]$Default)
     if (-not $Server) { return $Default }
-    foreach ($k in 'github', 'gitlab', 'gitea') {
+    foreach ($k in 'github', 'gitlab', 'gitea', 'forgejo') {
         $sv = $script:GxConfig.Providers[$k].Server
         if ($sv -and $sv -eq $Server) { return $k }
     }
@@ -2035,6 +2540,7 @@ function _GxInferType {
 function _GxTokenGate {
     # Confirms the token env var exists for Env/Url storage. Under -DryRun it only warns.
     param([string]$TokenVar, [string]$Storage)
+    if ($Storage -eq 'Manager') { return [pscustomobject]@{ Ok = $true; Tok = $null } }
     $tok  = [Environment]::GetEnvironmentVariable($TokenVar)
     $need = $Storage -in 'Env', 'Url'
     if ($need -and -not $tok) {
@@ -2083,14 +2589,25 @@ function _GxSetHelper {
     # Host-scoped, local credential helper. Env: install; Url/Manager: remove ours. Returns $true on success.
     param([string]$Server, [string]$User, [string]$TokenVar, [string]$Storage)
     $key = "credential.https://$Server.helper"
-    [void](_GxGit @('config', '--local', '--unset-all', $key) -Mutating)     # exit 5 when absent: ignored
+    $existing = _GxGit @('config', '--local', '--get-all', $key)
     if ($Storage -eq 'Env') {
-        $g1 = _GxGit @('config', '--local', '--add', $key, '') -Mutating     # empty entry resets inherited helpers (e.g. GCM)
-        $g2 = _GxGit @('config', '--local', '--add', $key, (_GxHelperCmd $User $TokenVar)) -Mutating
-        if (-not ($g1.Ok -and $g2.Ok)) { _GxRow 'fail' 'helper' ($g1.Text + $g2.Text); return $false }
+        $command = _GxHelperCmd $User $TokenVar
+        if ($existing.Lines.Count -ne 2 -or $existing.Lines[0] -ne '' -or $existing.Lines[1] -cne $command) {
+            if ($existing.Ok) {
+                $removed = _GxGit @('config', '--local', '--unset-all', $key) -Mutating
+                if (-not $removed.Ok -and $removed.Code -ne 5) { _GxRow 'fail' 'helper' $removed.Text; return $false }
+            }
+            $g1 = _GxGit @('config', '--local', '--add', $key, '') -Mutating     # empty entry resets inherited helpers (e.g. GCM)
+            $g2 = _GxGit @('config', '--local', '--add', $key, $command) -Mutating
+            if (-not ($g1.Ok -and $g2.Ok)) { _GxRow 'fail' 'helper' ($g1.Text + $g2.Text); return $false }
+        }
         _GxRow 'ok' 'helper' ('env: $env:' + $TokenVar + '  (user ' + $User + ', host ' + $Server + ')')
-    } elseif ($Storage -eq 'Manager') {
-        _GxRow 'ok' 'helper' 'local helper removed - global credential manager applies'
+    } else {
+        if ($existing.Ok) {
+            $removed = _GxGit @('config', '--local', '--unset-all', $key) -Mutating
+            if (-not $removed.Ok -and $removed.Code -ne 5) { _GxRow 'fail' 'helper' $removed.Text; return $false }
+        }
+        if ($Storage -eq 'Manager') { _GxRow 'ok' 'helper' 'local helper removed - global credential manager applies' }
     }
     return $true
 }
@@ -2110,7 +2627,8 @@ function _GxSetup {
     if ($remote -notmatch '^[A-Za-z0-9._-]+$') { _GxHeader 'setup'; _GxRow 'fail' 'remote' "invalid remote name: $remote"; return }
 
     # ---- existing remote -------------------------------------------------
-    $exRaw = _GxRemoteUrl $remote
+    $configuredUrls = (_GxGit @('config', '--get-all', "remote.$remote.url")).Lines
+    $exRaw = $configuredUrls[0]
     $ex    = _GxParseUrl $exRaw
 
     # ---- resolve provider / identity -------------------------------------
@@ -2132,7 +2650,7 @@ function _GxSetup {
     $name     = _GxFirst $o.Name $(if ($ex) { $ex.Repo }) $folder
 
     _GxHeader 'setup' $type
-    $bad = _GxCheckParts $server $tokenVar $user $ns $name
+    $bad = _GxCheckParts $server $tokenVar $user $ns $name -NoToken:($o.TokenStorage -eq 'Manager')
     if ($bad) { _GxRow 'fail' $bad[0] $bad[1]; return }
 
     # Validate explicit push credentials before changing the remote or helper. Env/Manager
@@ -2146,13 +2664,20 @@ function _GxSetup {
     _GxRow 'ok' 'resolved' "$ns/$name @ $server"
 
     # ---- guard: don't silently repoint origin -----------------------------
-    if ($exRaw) {
-        $changed = (-not $ex) -or ($ex.Server -ne $server) -or ($ex.Path -ne "$ns/$name")
-        if ($changed -and -not $o.Force) {
-            _GxRow 'fail' $remote ("exists and differs: " + $exRaw + "  ->  " + $newClean)
-            _GxLine 'host or repo changed - re-run with -Force if that is intended'
-            return
-        }
+    $repoint = $exRaw -and ((-not $ex) -or ($ex.Server -ne $server) -or ($ex.Path -ne "$ns/$name"))
+    $resetRoutes = $repoint -or ($o.Force -and ($o.TypeBound -or $o.Server))
+    $replaceUrls = $repoint -or ($resetRoutes -and $configuredUrls.Count -gt 1)
+    if ($repoint -and -not $o.Force) {
+        _GxRow 'fail' $remote ("exists and differs: " + $exRaw + "  ->  " + $newClean)
+        _GxLine 'host or repo changed - re-run with -Force if that is intended'
+        return
+    }
+
+    $currentBranch = _GxCurrentBranch
+    $branch = _GxFirst $o.Branch $currentBranch $(if ($o.Push) { $script:GxConfig.Branch })
+    if ($o.Branch -and -not (_GxGit @('check-ref-format', "refs/heads/$branch")).Ok) {
+        _GxRow 'fail' 'branch' "invalid: $branch"
+        return
     }
 
     # ---- token ------------------------------------------------------------
@@ -2168,14 +2693,27 @@ function _GxSetup {
         _GxRow 'warn' 'storage' 'Url: token is written in plaintext to .git/config'
     }
 
-    if ($exRaw -eq $url) {
+    if ($exRaw -eq $url -and -not $replaceUrls) {
         _GxRow 'ok' $remote "$url  (unchanged)"
     } else {
-        $g = if ($exRaw) { _GxGit @('remote', 'set-url', $remote, $url) -Mutating }
+        $g = if ($replaceUrls) { _GxGit @('config', '--local', '--replace-all', "remote.$remote.url", $url) -Mutating }
+             elseif ($exRaw) { _GxGit @('remote', 'set-url', $remote, $url) -Mutating }
              else        { _GxGit @('remote', 'add', $remote, $url) -Mutating }
         if (-not $g.Ok) { _GxRow 'fail' $remote $g.Text; return }
         if ($exRaw) { _GxRow 'ok' $remote "$exRaw  ->  $url" } else { _GxRow 'ok' $remote "$url  (added)" }
         if ($ex -and $ex.HasToken -and $o.TokenStorage -ne 'Url') { _GxRow 'ok' 'migrated' 'embedded credentials stripped from origin URL' }
+    }
+
+    if ($exRaw -and ($resetRoutes -or -not (_GxGit @('config', '--get-all', "remote.$remote.fetch")).Ok)) {
+        $g = _GxGit @('config', '--local', '--replace-all', "remote.$remote.fetch", "+refs/heads/*:refs/remotes/$remote/*") -Mutating
+        if (-not $g.Ok) { _GxRow 'fail' 'fetch refspec' $g.Text; return }
+    }
+    if ($resetRoutes) {
+        # Destination-specific overrides from the previous repository must not redirect a push.
+        foreach ($key in 'push', 'mirror') {
+            $g = _GxGit @('config', '--local', '--unset-all', "remote.$remote.$key") -Mutating
+            if (-not $g.Ok -and $g.Code -ne 5) { _GxRow 'fail' "remote $key" $g.Text; return }
+        }
     }
 
     # ---- credential helper (host-scoped, local) ---------------------------
@@ -2187,7 +2725,20 @@ function _GxSetup {
     $cur = _GxGit @('config', '--local', '--get-all', "remote.$remote.pushurl")
     if ($o.PushUrl) {
         if (-not (_GxReplacePushUrls $remote @($o.PushUrl))) { return }
+        $pushTarget = _GxParseUrl $o.PushUrl
+        if ($o.TokenStorage -eq 'Env' -and $pushTarget.Scheme -eq 'https' -and $pushTarget.Server -ne $server) {
+            $pushProvider = _GxInferType $pushTarget.Server 'custom'
+            $pushToken = $script:GxConfig.Providers[$pushProvider].TokenVar
+            $pushHelper = _GxGit @('config', '--get-all', "credential.https://$($pushTarget.Server).helper")
+            if (-not $pushHelper.Ok -and $pushToken -and [Environment]::GetEnvironmentVariable($pushToken)) {
+                if (-not (_GxSetHelper $pushTarget.Server $user $pushToken 'Env')) { return }
+            }
+        }
         _GxRow 'ok' 'push url' $o.PushUrl
+    } elseif ($resetRoutes) {
+        $g = _GxGit @('config', '--local', '--unset-all', "remote.$remote.pushurl") -Mutating
+        if (-not $g.Ok -and $g.Code -ne 5) { _GxRow 'fail' 'push url' $g.Text; return }
+        _GxRow 'ok' 'push url' '(same as fetch)'
     } elseif (-not $cur.Ok) {
         _GxRow 'info' 'push url' '(same as fetch)'
     } elseif ($o.TokenStorage -eq 'Url') {
@@ -2195,18 +2746,49 @@ function _GxSetup {
     } elseif (-not (_GxMigratePushUrls $remote $cur.Lines)) {
         return
     }
+    if (-not $script:GxDry -and ($resetRoutes -or $o.PushUrl)) {
+        $effectiveUrls = (_GxGit @('config', '--get-all', "remote.$remote.url")).Lines
+        $effectivePushUrls = (_GxGit @('config', '--get-all', "remote.$remote.pushurl")).Lines
+        if (($resetRoutes -and ($effectiveUrls.Count -ne 1 -or $effectiveUrls[0] -cne $url)) -or
+            ($o.PushUrl -and ($effectivePushUrls.Count -ne 1 -or $effectivePushUrls[0] -cne $o.PushUrl)) -or
+            (-not $o.PushUrl -and $effectivePushUrls.Count)) {
+            _GxRow 'fail' 'remote' "another Git config scope still supplies a fetch or push URL for $remote"
+            return
+        }
+    }
 
     # ---- mirror (configured by 'gx mirror') ---------------------------------
     $mUrl = _GxRemoteUrl 'mirror'
     if ($mUrl) { _GxRow 'info' 'mirror' $mUrl } else { _GxRow 'info' 'mirror' 'not configured  (gx mirror <url>)' }
 
     # ---- push -----------------------------------------------------------------
+    $pushed = $false
     if ($o.Push) {
-        $br = _GxFirst $o.Branch (_GxCurrentBranch) $script:GxConfig.Branch
         if (-not (_GxRefExists 'HEAD')) {
             _GxRow 'warn' 'push' 'no commits yet - nothing to push (gx commit first)'
         } else {
-            [void](_GxDoPush @('-u', $remote, $br) @{ Type = $type; TokenVar = $tokenVar; Ns = $ns })
+            $ref = "refs/heads/$branch"
+            $ctx = if ($script:GxDry) { @{ Type = $type; TokenVar = $tokenVar; Ns = $ns } }
+                   else { _GxRemoteCtx $remote -Push }
+            $pushed = _GxDoPush @('-u', '--', $remote, "${ref}:$ref") $ctx
+        }
+    }
+    if ($branch -and ($branch -eq $currentBranch -or (_GxRefExists "refs/heads/$branch"))) {
+        $tracking = (_GxGit @('config', '--get', "branch.$branch.remote")).Text.Trim()
+        if ($pushed -or -not $tracking -or $o.Branch -or ($resetRoutes -and ($tracking -eq $remote -or $remote -eq 'origin'))) {
+            $merge = (_GxGit @('config', '--get', "branch.$branch.merge")).Text.Trim()
+            if (-not $pushed -and ($tracking -ne $remote -or -not $merge)) {
+                foreach ($pair in @(@('remote', $remote), @('merge', "refs/heads/$branch"))) {
+                    $g = _GxGit @('config', '--local', '--replace-all', "branch.$branch.$($pair[0])", $pair[1]) -Mutating
+                    if (-not $g.Ok) { _GxRow 'fail' 'upstream' $g.Text; return }
+                }
+                _GxRow 'ok' 'upstream' "$remote/$branch"
+            }
+            $pushRemote = _GxFirst (_GxGit @('config', '--get', "branch.$branch.pushRemote")).Text (_GxGit @('config', '--get', 'remote.pushDefault')).Text
+            if ($pushRemote -and $pushRemote -ne $remote) {
+                $g = _GxGit @('config', '--local', '--replace-all', "branch.$branch.pushRemote", $remote) -Mutating
+                if (-not $g.Ok) { _GxRow 'fail' 'push remote' $g.Text; return }
+            }
         }
     }
 }
@@ -2281,7 +2863,7 @@ function _GxClone {
     $tokenVar = _GxFirst $o.TokenVar $prov.TokenVar
     $user     = _GxFirst $o.User $env:GX_USER $script:GxConfig.User
     $ns       = _GxFirst $ns $o.Namespace $env:GX_NAMESPACE $script:GxConfig.Namespace $user
-    $bad = _GxCheckParts $server $tokenVar $user $ns $name
+    $bad = _GxCheckParts $server $tokenVar $user $ns $name -NoToken:($o.TokenStorage -eq 'Manager')
     if ($bad) { _GxRow 'fail' $bad[0] $bad[1]; return }
     _GxRow 'ok' 'resolved' "$ns/$name @ $server"
 
@@ -2343,7 +2925,7 @@ function _GxMirror {
     $prov     = $script:GxConfig.Providers[$type]
     $tokenVar = _GxFirst $o.TokenVar (_GxHelperVar $p.Server) $prov.TokenVar
     $user     = _GxFirst $o.User $env:GX_USER $script:GxConfig.User
-    $bad = _GxCheckParts $p.Server $tokenVar $user $(_GxFirst $p.Namespace 'x') $p.Repo
+    $bad = _GxCheckParts $p.Server $tokenVar $user $(_GxFirst $p.Namespace 'x') $p.Repo -NoToken:($o.TokenStorage -eq 'Manager')
     if ($bad) { _GxRow 'fail' $bad[0] ($bad[1] + '  (unknown host: pass -OriginType or -TokenVar)'); return }
     _GxRow 'ok' 'resolved' "$($p.Path) @ $($p.Server)  ($type)"
 
@@ -2461,8 +3043,10 @@ function _GxAuthInfo {
 
 function _GxRemoteCtx {
     # Provider / token var / namespace for an existing remote, used to explain failures.
-    param([string]$Remote = 'origin')
-    $p    = _GxParseUrl (_GxRemoteUrl $Remote)
+    param([string]$Remote = 'origin', [switch]$Push)
+    $url = _GxRemoteUrl $Remote
+    if ($Push) { $url = _GxFirst (_GxGit @('config', '--get-all', "remote.$Remote.pushurl")).Lines[0] $url }
+    $p    = _GxParseUrl $url
     $type = 'custom'
     if ($p) { $type = _GxInferType $p.Server 'custom' }
     $tv = $null
@@ -2875,14 +3459,50 @@ function _GxWorkStatus {
     return $w
 }
 
-function _GxStatusEntryLine {
-    param($E)
+function _GxStatusChanges {
+    param($Entries, [int]$Limit)
+    if ($script:GxQuiet) { return }
+    $visible = @($Entries | Sort-Object -Stable {
+        if ($_.Kind -eq 'unmerged') { 0 }
+        elseif ($_.Kind -eq 'untracked') { 3 }
+        elseif ($_.XY[0] -ne '.') { 1 }
+        else { 2 }
+    } | Select-Object -First $Limit)
+    $groups = [ordered]@{
+        Conflicts = @($visible | Where-Object Kind -eq 'unmerged')
+        Staged    = @($visible | Where-Object { $_.Kind -eq 'change' -and $_.XY[0] -ne '.' })
+        Unstaged  = @($visible | Where-Object { $_.Kind -eq 'change' -and $_.XY[1] -ne '.' })
+        Untracked = @($visible | Where-Object Kind -eq 'untracked')
+    }
     $p = $script:GxConfig.Palette
-    # Colour the path as well as its two-column Git status; keep columns intact.
-    if ($E.Kind -eq 'untracked') { return ('        ' + (_GxC $p.untracked ('??  ' + $E.Path))) }
-    if ($E.Kind -eq 'unmerged')  { return ('        ' + (_GxC $p.err ('UU  ' + $E.Path))) }
-    $x = ([string]$E.XY[0]).Replace('.', ' '); $y = ([string]$E.XY[1]).Replace('.', ' ')
-    return ('        ' + (_GxC $p.modified ($x + $y + '  ' + $E.Path)))
+    foreach ($group in $groups.Keys) {
+        if (-not $groups[$group].Count) { continue }
+        $headingRole = switch ($group) {
+            'Conflicts' { 'err' }
+            'Staged'    { 'staged' }
+            'Untracked' { 'untracked' }
+            default     { 'label' }
+        }
+        _GxOut ''
+        _GxOut ('        ' + (_GxC $p[$headingRole] $group))
+        foreach ($entry in $groups[$group]) {
+            $code = switch ($group) {
+                'Conflicts' { $entry.XY }
+                'Staged'    { $entry.XY[0] }
+                'Untracked' { $entry.XY }
+                default     { $entry.XY[1] }
+            }
+            $role = $headingRole
+            if ($group -eq 'Unstaged') {
+                $role = switch ($code) {
+                    'D'     { 'deleted' }
+                    'A'     { 'created' }
+                    default { 'modified' }
+                }
+            }
+            _GxOut ('          ' + (_GxC $p[$role] ('{0,-2}  {1}' -f $code, $entry.Path)))
+        }
+    }
 }
 
 function _GxRemotes {
@@ -2950,9 +3570,8 @@ function _GxStatus {
     if ($parts.Count) {
         _GxRow $(if ($w.Unmerged) { 'fail' } else { 'warn' }) 'changes' ($parts -join ', ') -DisplayValue ($colouredParts -join ', ')
         $limit = if ($o.Detail -eq 'Full') { 10000 } else { 10 }
-        $sorted = @($w.Entries | Sort-Object { switch ($_.Kind) { 'unmerged' { 0 } 'change' { 1 } default { 2 } } })
-        foreach ($e in ($sorted | Select-Object -First $limit)) { _GxOut (_GxStatusEntryLine $e) }
-        if ($sorted.Count -gt $limit) { _GxLine "... and $($sorted.Count - $limit) more  (-Detail Full)" }
+        _GxStatusChanges -Entries $w.Entries -Limit $limit
+        if ($w.Entries.Count -gt $limit) { _GxLine "... and $($w.Entries.Count - $limit) more  (-Detail Full)" }
     } else { _GxRow 'ok' 'changes' 'working tree clean' }
 
     $st = _GxGit @('stash', 'list')
@@ -3005,10 +3624,17 @@ function _GxPushCore {
     }
     $br = _GxCurrentBranch
     if (-not $br) { _GxRow 'fail' 'push' 'detached HEAD - nothing to push'; return $false }
+    $tracking = (_GxGit @('config', '--get', "branch.$br.remote")).Text.Trim()
+    $remote = if ($o.RemoteBound) { _GxFirst $o.Remote 'origin' } else {
+        _GxFirst (_GxGit @('config', '--get', "branch.$br.pushRemote")).Text (_GxGit @('config', '--get', 'remote.pushDefault')).Text $tracking 'origin'
+    }
+    $fetchUrl = _GxRemoteUrl $remote
+    if (-not $fetchUrl) { _GxRow 'fail' 'push' "no '$remote' remote  (gx setup)"; return $false }
     if (-not (_GxRefExists 'HEAD')) { _GxRow 'warn' 'push' 'no commits yet - nothing to push (gx commit first)'; $script:GxOk = $false; return $false }
 
-    $ctx = _GxRemoteCtx $remote
+    $ctx = _GxRemoteCtx $remote -Push
     $up  = _GxGit @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+    $pushUrls = (_GxGit @('config', '--get-all', "remote.$remote.pushurl")).Lines
 
     $previewRef = if ($o.RemoteBound) {
         if (_GxRefExists "refs/remotes/$remote/$br") { "refs/remotes/$remote/$br" }
@@ -3082,14 +3708,21 @@ function _GxPullCore {
     else               { $a += '--ff-only' }
     if ($o.Autostash)  { $a += '--autostash' }
     $r = _GxGit $a -Mutating
+    $autostashConflict = $r.Text -match '(?i)autostash resulted in conflicts'
+    if (-not $autostashConflict -and $o.Autostash -and -not (_GxRepoState) -and (@(_GxRebaseConflicts).Count -gt 0)) {
+        $autostashConflict = $true
+    }
+    if ($autostashConflict) {
+        if ($r.Ok) {
+            _GxRow 'ok' 'pull' $(if ($r.Text -match 'Already up to date') { 'already up to date' } else { 'updated' })
+        }
+        # git may exit 0 or 1 here, and the working tree now has conflict markers
+        _GxRow 'warn' 'autostash' 'your local changes conflicted with the update - resolve the markers; the stash entry is kept (git stash drop when done)'
+        $script:GxOk = $false
+        return $false
+    }
     if ($r.Ok) {
         _GxRow 'ok' 'pull' $(if ($r.Text -match 'Already up to date') { 'already up to date' } else { 'updated' })
-        if ($r.Text -match '(?i)autostash resulted in conflicts') {
-            # git exits 0 here, but the working tree now has conflict markers
-            _GxRow 'warn' 'autostash' 'your local changes conflicted with the update - resolve the markers; the stash entry is kept (git stash drop when done)'
-            $script:GxOk = $false
-            return $false
-        }
         return $true
     }
     if     ($r.Text -match '(?i)not possible to fast-forward|diverging branches|cannot fast-forward') {
@@ -3102,7 +3735,9 @@ function _GxPullCore {
         _GxRow 'fail' 'pull' 'conflicts - resolve, git add, then git rebase --continue (or git commit for a merge)'
     }
     else {
-        $ctx = _GxRemoteCtx 'origin'
+        $branch = _GxCurrentBranch
+        $remote = _GxFirst (_GxGit @('config', '--get', "branch.$branch.remote")).Text 'origin'
+        $ctx = _GxRemoteCtx $remote
         $why = _GxExplainGit $r.Text $ctx.Type $ctx.TokenVar $ctx.Ns 'fetch'
         _GxRow 'fail' 'pull' $(if ($why) { $why } else { "git exited $($r.Code)" })
     }
@@ -3130,8 +3765,14 @@ function _GxPull {
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     if (-not (_GxUpdateReady $o)) { return }
     $up = _GxGit @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
-    if (-not $up.Ok) { _GxRow 'fail' 'pull' 'no upstream for this branch (gx push sets it)'; return }
-    _GxRow 'info' 'upstream' $up.Lines[0]
+    $upstream = if ($up.Ok) { $up.Lines[0] } else {
+        $branch = _GxCurrentBranch
+        $remote = (_GxGit @('config', '--get', "branch.$branch.remote")).Text.Trim()
+        $merge = (_GxGit @('config', '--get', "branch.$branch.merge")).Text.Trim()
+        if (-not ($remote -and $merge)) { _GxRow 'fail' 'pull' 'no upstream for this branch (gx push sets it)'; return }
+        "$remote/$($merge -replace '^refs/heads/', '')"
+    }
+    _GxRow 'info' 'upstream' $upstream
     if (_GxPullCore $o) { [void](_GxAbRow) }
 }
 
@@ -3140,7 +3781,8 @@ function _GxSync {
     _GxHeader 'sync' (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     if (-not (_GxUpdateReady $o)) { return }
-    $remote = _GxFirst $o.Remote 'origin'
+    $branch = _GxCurrentBranch
+    $remote = _GxFirst $o.Remote (_GxGit @('config', '--get', "branch.$branch.remote")).Text 'origin'
     if (-not (_GxRemoteUrl $remote)) { _GxRow 'fail' 'sync' "no '$remote' remote  (gx setup)"; return }
 
     $fa = @('fetch', '--prune')
@@ -3568,7 +4210,11 @@ function _GxSwitch {
         if (-not (_GxCanPrompt)) { _GxRow 'fail' 'branch' 'a branch is required outside an interactive terminal: gx switch <branch>'; return }
         $choices = @(_GxSwitchChoices (_GxFirst $o.Remote 'origin'))
         if (-not $choices.Count) { _GxRow 'fail' 'branch' 'no local or remote branches found'; return }
-        $t = _GxSelectBranch -Choices $choices -Filter $(if ($o.Live) { $t } else { '' })
+        $resumePanel = $null -ne $script:GxPanelBuffer
+        $panelTitle = $script:GxPanelTitle
+        if ($resumePanel) { _GxFlushPanel }
+        try { $t = _GxSelectBranch -Choices $choices -Filter $(if ($o.Live) { $t } else { '' }) }
+        finally { if ($resumePanel) { _GxBeginPanel $panelTitle } }
         if (-not $t) {
             $script:GxData['switch'] = @{ Cancelled = $true }
             _GxRow 'info' 'switch' 'cancelled'
@@ -3787,17 +4433,22 @@ function _GxStagingSummary {
 
 function _GxStage {
     param([hashtable]$o)
-    _GxHeader 'stage' (_GxCurrentBranch)
+    $action = _GxFirst $o.Action 'stage'
+    _GxHeader $action (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    if ($action -eq 'add' -and $o.Paths.Count -and ($o.All -or $o.Tracked)) {
+        _GxRow 'fail' $action 'choose paths, -All/-AddAll, or -Tracked'
+        return
+    }
     $selectors = @('All', 'Tracked', 'Intent' | Where-Object { $o[$_] })
-    if ($selectors.Count -gt 1) { _GxRow 'fail' 'stage' '-All, -Tracked and -Intent are mutually exclusive'; return }
-    if ($o.Patch -and $selectors.Count) { _GxRow 'fail' 'stage' '-Patch cannot be combined with -All, -Tracked or -Intent'; return }
+    if ($selectors.Count -gt 1) { _GxRow 'fail' $action '-All, -Tracked and -Intent are mutually exclusive'; return }
+    if ($o.Patch -and $selectors.Count) { _GxRow 'fail' $action '-Patch cannot be combined with -All, -Tracked or -Intent'; return }
     if (-not $o.Paths.Count -and -not $o.All -and -not $o.Tracked -and -not $o.Patch) {
-        _GxRow 'fail' 'stage' 'provide paths, or use -All, -Tracked or -Patch'
+        _GxRow 'fail' $action 'provide paths, or use -All, -Tracked or -Patch'
         return
     }
     if ($o.Patch -and -not $script:GxDry -and -not (_GxCanPrompt)) {
-        _GxRow 'fail' 'stage' '-Patch requires a real interactive terminal'
+        _GxRow 'fail' $action '-Patch requires a real interactive terminal'
         return
     }
 
@@ -3810,13 +4461,16 @@ function _GxStage {
 
     if ($o.Patch -and -not $script:GxDry) {
         _GxGitLive $args
-        if ($LASTEXITCODE -ne 0) { _GxRow 'fail' 'stage' "git add --patch exited $LASTEXITCODE"; return }
+        if ($LASTEXITCODE -ne 0) { _GxRow 'fail' $action "git add --patch exited $LASTEXITCODE"; return }
     } else {
         $result = _GxGit $args -Mutating
-        if (-not $result.Ok) { _GxRow 'fail' 'stage' $result.Text.Trim(); return }
+        if (-not $result.Ok) { _GxRow 'fail' $action $result.Text.Trim(); return }
     }
-    if ($script:GxDry) { _GxRow 'dry' 'stage' 'repository unchanged'; return }
-    _GxStagingSummary 'stage' $(if ($o.Intent) { $o.Paths } else { @() })
+    if ($action -eq 'add') {
+        $script:GxData['add'] = @{ Paths = @($o.Paths | ForEach-Object { _GxMask $_ }); All = $o.All; Tracked = $o.Tracked }
+    }
+    if ($script:GxDry) { _GxRow 'dry' $action 'repository unchanged'; return }
+    _GxStagingSummary $action $(if ($o.Intent) { $o.Paths } else { @() })
 }
 
 function _GxUnstage {
@@ -4137,7 +4791,12 @@ Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterN
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Server    -ScriptBlock { param($c, $p, $w) _GxCompleteServer $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName User      -ScriptBlock { param($c, $p, $w) _GxCompleteUser $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName TokenVar  -ScriptBlock { param($c, $p, $w) _GxCompleteTokenVar $w }
-Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Scope     -ScriptBlock { param($c, $p, $w) _GxCompleteScope $w }
+Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Scope     -ScriptBlock {
+    param($c, $p, $w, $ast, $fake)
+    if ($fake['Mode'] -eq 'gitconfig' -or ($ast.CommandElements.Count -gt 1 -and $ast.CommandElements[1].Value -eq 'gitconfig')) {
+        'Local', 'Global' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ }
+    } else { _GxCompleteScope $w }
+}
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Author    -ScriptBlock { param($c, $p, $w) _GxCompleteAuthor $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Since     -ScriptBlock { param($c, $p, $w) _GxCompleteDate $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Until     -ScriptBlock { param($c, $p, $w) _GxCompleteDate $w }
@@ -4166,18 +4825,20 @@ Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterN
         '^(?i:log)$'    { _GxCompleteFiles $w 'Log' }
         '^(?i:switch)$' { _GxCompleteBranches $w -IncludeRemote }
         '^(?i:rebase)$' { _GxCompleteRefs $w }
-        '^(?i:stage)$'  { _GxCompleteFiles $w 'Diff' }
+        '^(?i:add|stage)$' { _GxCompleteFiles $w 'Diff' }
         '^(?i:unstage)$' { _GxGitLines @('diff', '--cached', '--name-only', '--relative') | Where-Object { $_ -like "$w*" } | Select-Object -Unique -First 50 | ForEach-Object { _GxCR $_ } }
         '^(?i:ignore)$' { _GxCompleteTemplates $w }
         '^(?i:tag)$'    { _GxCompleteTags $w }
         '^(?i:help)$'   { $script:GxDocs.Keys | Sort-Object | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
         '^(?i:open)$'   { 'repo', 'mr', 'new', 'issues', 'ci', 'branch', 'commit', 'tags', 'releases' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
+        '^(?i:gitconfig)$' { 'list', 'get', 'set', 'add', 'unset', 'export' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
+        '^(?i:issue)$' { 'create', 'pull' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ } }
     }
 }
 
-# An extensionless ./gx launcher is a native command to PowerShell, so it cannot
-# expose a param block. Re-run completion against the loaded gx function and
-# return the same results used by the module and gx.ps1 paths.
+# The extensionless launcher is native. Use the PowerShell script's own parameter
+# metadata so completion works even when the bare name resolves to the launcher.
+$script:GxCompletionScriptPath = $PSCommandPath
 Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
@@ -4186,12 +4847,15 @@ Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
     $commandLength = $commandElement.EndOffset - $commandElement.StartOffset
     $relativeStart = $commandElement.StartOffset - $commandAst.Extent.StartOffset
     $relativeCursor = $cursorPosition - $commandAst.Extent.StartOffset
+    if ($relativeCursor -lt ($relativeStart + $commandLength)) { return }
     $trailingSpaceCount = [Math]::Max(0, $relativeCursor - $commandText.Length)
     if ($trailingSpaceCount) { $commandText += ' ' * $trailingSpaceCount }
 
-    $functionText = $commandText.Remove($relativeStart, $commandLength).Insert($relativeStart, 'gx')
-    $functionCursor = $relativeCursor + 2 - $commandLength
-    [System.Management.Automation.CommandCompletion]::CompleteInput($functionText, $functionCursor, $null).CompletionMatches
+    $scriptCommand = "'" + $script:GxCompletionScriptPath.Replace("'", "''") + "'"
+    if ($commandAst.InvocationOperator -eq 'Unknown') { $scriptCommand = '& ' + $scriptCommand }
+    $scriptText = $commandText.Remove($relativeStart, $commandLength).Insert($relativeStart, $scriptCommand)
+    $scriptCursor = $relativeCursor + $scriptCommand.Length - $commandLength
+    [System.Management.Automation.CommandCompletion]::CompleteInput($scriptText, $scriptCursor, $null).CompletionMatches
 }
 #endregion
 
@@ -4199,7 +4863,8 @@ Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
 function _GxLog {
     param([hashtable]$o)
     $curBr = _GxCurrentBranch
-    _GxHeader 'log' $(if ($o.All) { 'all refs' } elseif ($o.Branch) { $o.Branch } elseif ($curBr) { $curBr } else { '(detached)' })
+    $scope = $(if ($o.All) { 'all refs' } elseif ($o.Branch) { $o.Branch } elseif ($curBr) { $curBr } else { '(detached)' })
+    _GxHeader 'log' $scope
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
 
     $p = $script:GxConfig.Palette
@@ -4208,8 +4873,8 @@ function _GxLog {
     $heading = "%C($hash)%h%C(reset)%C(auto)%d%C(reset) %C($subject)%s%C(reset)"
     if ($o.Detail -eq 'Full') {
         $fmt = $heading +
-               "%n%C($dim)    author    %C($author)%aN%C($dim) <%aE>  %C($date)%ai%C($dim) (%ar)%C(reset)" +
-               "%n%C($dim)    committer %C($author)%cN%C($dim) <%cE>  %C($date)%ci%C($dim)  sig:%G?%C(reset)" +
+               "%n%C($body)    author    %C($author)%aN%C($body) <%aE>  %C($date)%ai%C($body) (%ar)%C(reset)" +
+               "%n%C($body)    committer %C($author)%cN%C($body) <%cE>  %C($date)%ci%C($body)  sig:%G?%C(reset)" +
                "%n%C($body)%w(0,4,4)%b%w(0,0,0)%C(reset)"
     } else {
         $fmt = $heading + " %C($date)%ar%C(reset) %C($author)%aN%C(reset)"
@@ -4241,7 +4906,13 @@ function _GxLog {
     if ($paths.Count -eq 1)    { $a += @('--follow', '--', $paths[0]) }     # --follow: single file, graph omitted
     elseif ($paths.Count -gt 1) { $a += '--graph'; $a += '--'; $a += $paths }
     else                        { $a += '--graph' }
-    _GxGitLive $a
+    if ($null -ne $script:GxPanelBuffer -and $script:GxConfig.Tui.ShowBorder) {
+        $script:GxLogInPanel = $true
+        $result = _GxGit $a -PreserveSgr
+        if (-not $result.Ok) { $script:GxOk = $false }
+        foreach ($line in $result.Lines) { _GxEmit $line }
+        if (-not $result.Lines.Count -and $result.Ok) { _GxEmit '(no commits matched)' }
+    } else { _GxGitLive $a }
 }
 #endregion
 
@@ -4306,14 +4977,16 @@ function _GxDiff {
 
 #region Display metadata
 $script:GxDisplayName = 'Git Executor (GX)'
-$script:GxDisplayVersion = 'v0.0.0 prerelease'
-$script:GxVersion = try {
-    $manifestPath = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'gx.psd1' } else {
+$script:GxManifest = try {
+    $manifestPath = if ($PSScriptRoot) { [System.IO.Path]::Combine($PSScriptRoot, 'gx.psd1') } else {
         $dir = if ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { $null }
-        if ($dir) { Join-Path $dir 'gx.psd1' } else { 'gx.psd1' }
+        if ($dir) { [System.IO.Path]::Combine($dir, 'gx.psd1') } else { 'gx.psd1' }
     }
-    if ($manifestPath -and (Test-Path $manifestPath)) { (Import-PowerShellDataFile -Path $manifestPath).ModuleVersion.ToString() } else { '0.3.0' }
-} catch { '0.3.0' }
+    if ($manifestPath -and [System.IO.File]::Exists($manifestPath)) { Import-PowerShellDataFile -Path $manifestPath } else { $null }
+} catch { $null }
+$script:GxVersion = if ($script:GxManifest -and $script:GxManifest.ModuleVersion) { $script:GxManifest.ModuleVersion.ToString() } else { '0.0.0' }
+$script:GxPrerelease = if ($script:GxManifest -and $script:GxManifest.PrivateData.PSData.Prerelease) { "$($script:GxManifest.PrivateData.PSData.Prerelease)" } else { '' }
+$script:GxDisplayVersion = 'v' + $script:GxVersion + $(if ($script:GxPrerelease) { ' ' + $script:GxPrerelease } else { '' })
 #endregion
 
 #region Configuration loading and example
@@ -4322,11 +4995,20 @@ function _GxConfigPath {
     return (Join-Path $HOME '.gx.json')
 }
 
+function _GxConfigStamp {
+    $path = _GxConfigPath
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        return "$path|$([System.IO.File]::GetLastWriteTimeUtc($path).Ticks)"
+    }
+    return "$path|missing"
+}
+
 function _GxLoadConfig {
     $script:GxConfig = _GxDefaultConfig
     $c = $script:GxConfig
     $path = _GxConfigPath
     $script:GxConfigPath  = $path
+    $script:GxConfigStamp = _GxConfigStamp
     $script:GxConfigState = @{ Loaded = $false; Error = $null; Unknown = @(); Notes = @() }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
     $st = $script:GxConfigState
@@ -4335,14 +5017,82 @@ function _GxLoadConfig {
     if ($j -isnot [hashtable]) { $st.Error = 'top level must be a JSON object'; Write-Warning "gx: ignoring $path - $($st.Error)"; return }
 
     try {
-        $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'providers', 'hosts',
-                 'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType', 'semver'
+        $known = 'user', 'namespace', 'branch', 'logCount', 'commitTypes', 'commitTypesAdd', 'palette', 'pallete', 'providers', 'hosts',
+                 'identity', 'identities', 'guard', 'recommended', 'roots', 'gitignore', 'traceLog', 'tokenHelperShell', 'originType', 'semver', 'tui'
         $st.Unknown = @($j.Keys | Where-Object { $known -notcontains $_ })
 
         if ($j.ContainsKey('originType')) {
             if ($j.originType -in 'gitlab', 'github', 'gitea', 'custom') { $c.OriginType = [string]$j.originType }
             else { $st.Notes += 'originType must be gitlab, github, gitea or custom; using the default' }
         }
+        if ($j.tui -is [hashtable]) {
+            $t = $j.tui; $ct = $c.Tui
+            $tuiKnown = 'enabled', 'showBorder', 'borderStyle', 'padding', 'width', 'maxWidth', 'titleAlign', 'borderRole', 'titleRole', 'contentRole', 'gradient'
+            foreach ($k in $t.Keys) { if ($tuiKnown -notcontains $k) { $st.Notes += "tui.$k is not a known setting" } }
+            if ($null -ne $t.enabled) {
+                if ($t.enabled -is [bool]) { $ct.Enabled = $t.enabled } else { $st.Notes += 'tui.enabled must be true or false' }
+            }
+            if ($t.ContainsKey('showBorder')) {
+                if ($t.showBorder -is [bool]) { $ct.ShowBorder = $t.showBorder } else { $st.Notes += 'tui.showBorder must be true or false' }
+            }
+            foreach ($entry in @(@('borderStyle', 'BorderStyle', @('Rounded', 'Thin', 'Double')), @('titleAlign', 'TitleAlign', @('Left', 'Center', 'Right')))) {
+                $jsonKey, $configKey, $allowed = $entry
+                if ($t.ContainsKey($jsonKey)) {
+                    $match = @($allowed | Where-Object { $_ -ieq "$($t[$jsonKey])" } | Select-Object -First 1)
+                    if ($match.Count) { $ct[$configKey] = $match[0] } else { $st.Notes += "tui.$jsonKey must be one of: $($allowed -join ', ')" }
+                }
+            }
+            foreach ($entry in @(@('padding', 'Padding', 0, 8), @('width', 'Width', 0, 500), @('maxWidth', 'MaxWidth', 0, 500))) {
+                $jsonKey, $configKey, $min, $max = $entry
+                if ($t.ContainsKey($jsonKey)) {
+                    $number = 0
+                    if ([int]::TryParse("$($t[$jsonKey])", [ref]$number) -and $number -ge $min -and $number -le $max) { $ct[$configKey] = $number }
+                    else { $st.Notes += "tui.$jsonKey must be an integer from $min to $max" }
+                }
+            }
+            foreach ($entry in @(@('borderRole', 'BorderRole'), @('titleRole', 'TitleRole'), @('contentRole', 'ContentRole'))) {
+                $jsonKey, $configKey = $entry
+                if ($t.ContainsKey($jsonKey)) {
+                    $role = "$($t[$jsonKey])"
+                    if ($role -eq 'none' -or $c.Palette.ContainsKey($role)) { $ct[$configKey] = $role }
+                    else { $st.Notes += "tui.$jsonKey must be none or a palette slot: $($c.Palette.Keys -join ', ')" }
+                }
+            }
+            if ($t.gradient -is [hashtable]) {
+                $g = $t.gradient; $cg = $ct.Gradient
+                $gradientKnown = 'enabled', 'mode', 'steps', 'start', 'end', 'colorMode'
+                foreach ($k in $g.Keys) { if ($gradientKnown -notcontains $k) { $st.Notes += "tui.gradient.$k is not a known setting" } }
+                if ($null -ne $g.enabled) {
+                    if ($g.enabled -is [bool]) { $cg.Enabled = $g.enabled } else { $st.Notes += 'tui.gradient.enabled must be true or false' }
+                }
+                if ($g.ContainsKey('steps')) {
+                    $steps = 0
+                    if ([int]::TryParse("$($g.steps)", [ref]$steps) -and $steps -ge 2 -and $steps -le 6) { $cg.Steps = $steps }
+                    else { $st.Notes += 'tui.gradient.steps must be an integer from 2 to 6' }
+                }
+                foreach ($entry in @(@('mode', 'Mode', @('Horizontal', 'Vertical', 'PerToken')), @('colorMode', 'ColorMode', @('Auto', 'TrueColor', 'Xterm256')))) {
+                    $jsonKey, $configKey, $allowed = $entry
+                    if ($g.ContainsKey($jsonKey)) {
+                        $match = @($allowed | Where-Object { $_ -ieq "$($g[$jsonKey])" } | Select-Object -First 1)
+                        if ($match.Count) { $cg[$configKey] = $match[0] } else { $st.Notes += "tui.gradient.$jsonKey must be one of: $($allowed -join ', ')" }
+                    }
+                }
+                foreach ($name in 'start', 'end') {
+                    if ($g.ContainsKey($name)) {
+                        $rgb = @($g[$name])
+                        $valid = $rgb.Count -eq 3
+                        $values = [System.Collections.Generic.List[int]]::new()
+                        foreach ($part in $rgb) {
+                            $n = 0
+                            if (-not [int]::TryParse("$part", [ref]$n) -or $n -lt 0 -or $n -gt 255) { $valid = $false; break }
+                            $values.Add($n)
+                        }
+                        if ($valid) { $cg[(Get-Culture).TextInfo.ToTitleCase($name)] = $values.ToArray() }
+                        else { $st.Notes += "tui.gradient.$name must contain three integers from 0 to 255" }
+                    }
+                }
+            } elseif ($t.ContainsKey('gradient')) { $st.Notes += 'tui.gradient must be an object' }
+        } elseif ($j.ContainsKey('tui')) { $st.Notes += 'tui must be an object' }
         if ($j.user)      { $c.User = "$($j.user)" }
         if ($j.namespace) { $c.Namespace = "$($j.namespace)" }
         if ($j.branch)    { $c.Branch = "$($j.branch)" }
@@ -4365,13 +5115,14 @@ function _GxLoadConfig {
         }
         if ($j.commitTypes)    { $c.CommitTypes = @($j.commitTypes | ForEach-Object { "$_" }) }
         if ($j.commitTypesAdd) { $c.CommitTypes = @(@($c.CommitTypes) + @($j.commitTypesAdd | ForEach-Object { "$_" }) | Select-Object -Unique) }
-        if ($j.palette -is [hashtable]) {
-            foreach ($k in $j.palette.Keys) {
+        $palette = if ($j.Keys -contains 'palette') { $j.palette } else { $j.pallete }
+        if ($palette -is [hashtable]) {
+            foreach ($k in $palette.Keys) {
                 if ($k -eq 'menu') {
-                    if ($j.palette[$k] -isnot [hashtable]) { $st.Notes += 'palette.menu must be an object'; continue }
-                    foreach ($role in $j.palette.menu.Keys) {
+                    if ($palette[$k] -isnot [hashtable]) { $st.Notes += 'palette.menu must be an object'; continue }
+                    foreach ($role in $palette.menu.Keys) {
                         if (-not $c.Palette.Menu.ContainsKey($role)) { $st.Notes += "palette.menu.$role is not a known style role"; continue }
-                        $value = $j.palette.menu[$role]
+                        $value = $palette.menu[$role]
                         $properties = if ($value -is [hashtable]) { $value } else { @{ color = $value } }
                         foreach ($property in $properties.Keys) {
                             $setting = $properties[$property]
@@ -4389,7 +5140,14 @@ function _GxLoadConfig {
                             }
                         }
                     }
-                } elseif ($c.Palette.ContainsKey($k)) { $c.Palette[$k] = [int]$j.palette[$k] }
+                } elseif ($c.Palette.ContainsKey($k)) {
+                    if ($null -eq $palette[$k]) { continue }
+                    $colour = 0
+                    if ([int]::TryParse("$($palette[$k])", [ref]$colour)) {
+                        if ($colour -ge 0 -and $colour -le 255) { $c.Palette[$k] = $colour }
+                        else { $st.Notes += "palette.$k must be an integer from 0 to 255" }
+                    } else { throw "palette.$k must be an integer" }
+                }
                 else { $st.Notes += "palette.$k is not a known colour slot" }
             }
         }
@@ -4461,7 +5219,8 @@ $script:GxConfigExample = @'
   "hosts": { "git.example.org": "gitlab" },
   "providers": {
     "gitlab": { "tokenVar": "GITLAB_API_KEY" },
-    "gitea":  { "server": "codeberg.org", "tokenVar": "CODEBERG_TOKEN" }
+    "gitea":  { "server": "codeberg.org", "tokenVar": "CODEBERG_TOKEN" },
+    "forgejo": { "tokenVar": "FORGEJO_API_KEY" }
   },
 
   "commitTypesAdd": ["hotfix"],
@@ -4477,6 +5236,27 @@ $script:GxConfigExample = @'
 
   "traceLog": "~/.gx-trace.log",
 
+  "tui": {
+    "enabled": true,
+    "showBorder": true,
+    "borderStyle": "Rounded",
+    "padding": 1,
+    "width": 0,
+    "maxWidth": 120,
+    "titleAlign": "Left",
+    "borderRole": "dim",
+    "titleRole": "mode",
+    "contentRole": "none",
+    "gradient": {
+      "enabled": true,
+      "mode": "Horizontal",
+      "steps": 4,
+      "start": [0, 150, 255],
+      "end": [255, 0, 150],
+      "colorMode": "Auto"
+    }
+  },
+
   "gitignore": {
     "default": ["secrets", "os", "editor"],
     "templates": { "terraform": [".terraform/", "*.tfstate", "*.tfstate.*"] }
@@ -4488,12 +5268,18 @@ $script:GxConfigExample = @'
     "warn": 214,
     "err": 203,
     "dim": 244,
+    "hash": 214,
+    "mode": 141,
     "subject": 252,
     "body": 250,
+    "staged": 114,
+    "deleted": 203,
     "modified": 216,
+    "created": 81,
     "untracked": 151,
     "author": 117,
     "date": 109,
+    "kvBracket": 13, "kvKey": 12, "kvValue": 8, "kvType": 6, "kvInfo": 7, "kvWarn": 3, "kvError": 1,
     "menu": {
       "title": {
         "color": 183,
@@ -4783,8 +5569,14 @@ function _GxTag {
 
     $ta = @('tag')
     if ($exists) { $ta += '-f' }
-    if (-not $o.Lightweight) { $ta += @('-a', '-m', (_GxFirst $o.Message "Release $name")) }
-    $ta += @('--', $name)
+    if ($o.Lightweight) {
+        $ta += @('--', $name)
+    } else {
+        $defaultAnnotation = if ($name -match '^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-release(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') {
+            'release'
+        } else { 'snapshot' }
+        $ta += @('-a', '-m', (_GxFirst $o.Annotation $o.Message $defaultAnnotation), '--', $name)
+    }
     if ($o.Base) { $ta += $o.Base }
     $t = _GxGit $ta -Mutating
     if (-not $t.Ok) { _GxRow 'fail' 'tag' ($t.Lines | Select-Object -First 1); return }
@@ -4808,40 +5600,41 @@ function _GxUrlPath {
 function _GxWebUrl {
     param($W, [string]$What, [string]$Branch, [string]$Sha, [string]$Default, [string]$File)
     $b = $W.Base
+    $type = if ($W.Type -eq 'forgejo') { 'gitea' } else { $W.Type }
     $br = _GxUrlPath $Branch
     switch ($What) {
         'repo' { return $b }
         'mr' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/merge_requests" } { $_ -in 'github', 'gitea' } { return "$b/pulls" } }
+            switch ($type) { 'gitlab' { return "$b/-/merge_requests" } { $_ -in 'github', 'gitea' } { return "$b/pulls" } }
         }
         'new' {
-            switch ($W.Type) {
+            switch ($type) {
                 'gitlab' { return "$b/-/merge_requests/new?merge_request%5Bsource_branch%5D=$([uri]::EscapeDataString($Branch))" }
                 'github' { return "$b/compare/${br}?expand=1" }
                 'gitea'  { return "$b/compare/$(_GxUrlPath $Default)...$br" }
             }
         }
         'issues' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/issues" } { $_ -in 'github', 'gitea' } { return "$b/issues" } }
+            switch ($type) { 'gitlab' { return "$b/-/issues" } { $_ -in 'github', 'gitea' } { return "$b/issues" } }
         }
         'ci' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/pipelines" } { $_ -in 'github', 'gitea' } { return "$b/actions" } }
+            switch ($type) { 'gitlab' { return "$b/-/pipelines" } { $_ -in 'github', 'gitea' } { return "$b/actions" } }
         }
         'branch' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/tree/$br" } 'github' { return "$b/tree/$br" } 'gitea' { return "$b/src/branch/$br" } }
+            switch ($type) { 'gitlab' { return "$b/-/tree/$br" } 'github' { return "$b/tree/$br" } 'gitea' { return "$b/src/branch/$br" } }
         }
         'commit' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/commit/$Sha" } { $_ -in 'github', 'gitea' } { return "$b/commit/$Sha" } }
+            switch ($type) { 'gitlab' { return "$b/-/commit/$Sha" } { $_ -in 'github', 'gitea' } { return "$b/commit/$Sha" } }
         }
         'tags' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/tags" } { $_ -in 'github', 'gitea' } { return "$b/tags" } }
+            switch ($type) { 'gitlab' { return "$b/-/tags" } { $_ -in 'github', 'gitea' } { return "$b/tags" } }
         }
         'releases' {
-            switch ($W.Type) { 'gitlab' { return "$b/-/releases" } { $_ -in 'github', 'gitea' } { return "$b/releases" } }
+            switch ($type) { 'gitlab' { return "$b/-/releases" } { $_ -in 'github', 'gitea' } { return "$b/releases" } }
         }
         'file' {
             $fp = _GxUrlPath $File
-            switch ($W.Type) { 'gitlab' { return "$b/-/blob/$br/$fp" } 'github' { return "$b/blob/$br/$fp" } 'gitea' { return "$b/src/branch/$br/$fp" } }
+            switch ($type) { 'gitlab' { return "$b/-/blob/$br/$fp" } 'github' { return "$b/blob/$br/$fp" } 'gitea' { return "$b/src/branch/$br/$fp" } }
         }
     }
     return $null
@@ -5095,10 +5888,312 @@ function _GxConfigMode {
     _GxRow 'info' 'token helper' $c.TokenHelperShell
     _GxRow 'info' 'semver suffix' $(if ($null -eq $c.Semver.TagSuffix) { '(automatic)' } elseif ($c.Semver.TagSuffix -eq '') { '(stable tags only)' } else { $c.Semver.TagSuffix })
     _GxRow 'info' 'trace log' $(if (_GxTraceLogPath) { "$(_GxTraceLogPath)  (used by -CommandTrace)" } else { 'none  (set "traceLog" or $env:GX_TRACE_LOG to keep a file of every -CommandTrace run)' })
+    $t = $c.Tui; $g = $t.Gradient
+    $border = if ($t.ShowBorder) { $t.BorderStyle } else { 'off' }
+    _GxRow 'info' 'tui' (New-kvstring "$(if ($t.Enabled) { 'on' } else { 'off' })   {confval:kv:border=$border}   {confval:kv:width=$($t.Width)/$($t.MaxWidth)}   {prop:kv:padding=$($t.Padding)}")
+    _GxRow 'info' 'gradient' (New-kvstring "$(if ($g.Enabled) { 'on' } else { 'off' })   {confval:kv:mode=$($g.Mode)}   {prop:kv:steps=$($g.Steps)}   {prop:kv:color=$($g.ColorMode)}   {prop:kv:start=$($g.Start -join ',')}   {prop:kv:end=$($g.End -join ',')}")
     _GxRow 'info' 'commit types' ($c.CommitTypes -join ', ')
     _GxRow 'info' 'init ignore' ($c.Gitignore.Default -join ', ')
-    $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu }
+    $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu; Tui = $c.Tui }
 }
+#endregion
+
+#region Git config administration
+function _GxWriteOutputFile {
+    param([string]$Path, [string]$Text, [bool]$Force)
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ($Force) { _GxWriteText $path $Text; return }
+    $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
+function _GxReadGitConfig {
+    param([string]$ScopeFlag)
+    $start = [System.Diagnostics.ProcessStartInfo]::new((Get-Command git -CommandType Application | Select-Object -First 1).Source)
+    $start.WorkingDirectory = (Get-Location).ProviderPath
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    foreach ($part in 'config', $ScopeFlag, '--no-includes', '--null', '--list') { $start.ArgumentList.Add($part) }
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $raw = $stdout.GetAwaiter().GetResult()
+        [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw "git config exited $($process.ExitCode) reading $ScopeFlag" }
+    } finally { $process.Dispose() }
+    foreach ($record in $raw.Split([char]0)) {
+        if (-not $record) { continue }
+        $pair = $record.Split("`n", 2)
+        [pscustomobject]@{ Key = $pair[0]; Value = if ($pair.Count -gt 1) { $pair[1] } else { $null } }
+    }
+}
+
+function _GxGitConfigMode {
+    param([hashtable]$o)
+    $action = (_GxFirst $o.Action 'list').ToLowerInvariant()
+    $scope = (_GxFirst $o.Scope 'local').ToLowerInvariant()
+    $key = _GxFirst $o.Key $o.PositionalKey
+    _GxHeader 'gitconfig' $scope
+    if ($scope -notin 'local', 'global') { _GxRow 'fail' 'scope' 'use -Scope Local or -Scope Global'; return }
+    if ($action -notin 'list', 'get', 'set', 'add', 'unset', 'export') {
+        _GxRow 'fail' 'gitconfig' 'use list, get, set, add, unset, or export'
+        return
+    }
+    if ($action -in 'get', 'set', 'add', 'unset' -and $key -notmatch '^[A-Za-z][A-Za-z0-9-]*\.[^\r\n\x00]*[A-Za-z0-9-]$') {
+        _GxRow 'fail' 'key' 'supply a Git config key such as user.name'
+        return
+    }
+    if ($action -in 'set', 'add' -and -not $o.ValueBound) {
+        _GxRow 'fail' 'value' 'supply -Value (use an empty string to store an empty value)'
+        return
+    }
+    $scopeFlag = "--$scope"
+    if ($action -in 'set', 'add', 'unset') {
+        if ($script:GxDry) { _GxRow 'dry' $action $key; return }
+        $operation = @{ set = '--replace-all'; add = '--add'; unset = '--unset-all' }[$action]
+        $gitArgs = @('config', $scopeFlag, $operation, '--', $key)
+        if ($action -ne 'unset') { $gitArgs += [string]$o.Value }
+        $PSNativeCommandUseErrorActionPreference = $false
+        & git @gitArgs 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { _GxRow 'ok' $action $key }
+        elseif ($action -eq 'unset' -and $LASTEXITCODE -eq 5) { _GxRow 'info' 'unset' "$key was already absent" }
+        else { _GxRow 'fail' $action "git config exited $LASTEXITCODE for $key" }
+        return
+    }
+    try {
+        $entries = @(_GxReadGitConfig $scopeFlag)
+        if ($action -eq 'get') {
+            $parts = $key.Split('.')
+            $parts[0] = $parts[0].ToLowerInvariant()
+            $parts[-1] = $parts[-1].ToLowerInvariant()
+            $entries = @($entries | Where-Object Key -ceq ($parts -join '.'))
+            if (-not $entries.Count) { _GxRow 'fail' 'key' "$key is unset in $scope"; return }
+        }
+        $display = [System.Collections.Generic.List[object]]::new()
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $entries) {
+            $maskedKey = _GxMask $entry.Key
+            $maskedValue = _GxMask $entry.Value
+            $secret = $entry.Key -match '(?i)(^credential\..*helper$|(?:^|[.\-_])(?:extraheader|(?:access|oauth|private)?token|api[-_]?key|password|secret)$)' -or
+                      $maskedKey -cne $entry.Key -or ($null -ne $entry.Value -and $maskedValue -cne $entry.Value)
+            if ($action -eq 'export') {
+                if ($secret -and -not $o.IncludeSensitive) { continue }
+                $operation = if ($seen.Add($entry.Key)) { '--replace-all' } else { '--add' }
+                $quotedKey = "'" + $entry.Key.Replace("'", "''") + "'"
+                $quotedValue = "'" + ([string]($entry.Value ?? 'true')).Replace("'", "''") + "'"
+                $lines.Add("git config $scopeFlag $operation -- $quotedKey $quotedValue")
+                $lines.Add('if ($LASTEXITCODE -ne 0) { throw "git config failed (exit $LASTEXITCODE)" }')
+            } else {
+                $shown = if ($secret -and -not $o.IncludeSensitive) { '[redacted]' } else { $entry.Value }
+                $shownKey = if ($o.IncludeSensitive) { $entry.Key } else { $maskedKey }
+                $display.Add([pscustomobject]@{ Key = $shownKey; Value = $shown })
+                _GxRow 'info' $shownKey $shown
+            }
+        }
+        if ($action -ne 'export') {
+            $script:GxData['gitconfig'] = @{ Scope = $scope; Entries = $display.ToArray() }
+            return
+        }
+        $text = "# GX Git config ($scope)`n" + ($lines -join "`n") + "`n"
+        $script:GxData['gitconfig'] = @{ Scope = $scope; Script = $text; File = $o.File }
+        if ($o.File -and -not $script:GxDry) {
+            _GxWriteOutputFile $o.File $text $o.Force
+            _GxRow 'ok' 'export' $o.File
+        } elseif ($o.File) { _GxRow 'dry' 'export' $o.File }
+        elseif (-not ($script:GxPassThru -or $o.Json)) { $text }
+    } catch { _GxRow 'fail' 'gitconfig' $_.Exception.Message }
+}
+#endregion
+
+#region Hosted issues
+function _GxIssueApi {
+    param([string]$Uri, [hashtable]$Headers, [string]$Method = 'Get', [hashtable]$Payload)
+    $request = @{
+        Uri = $Uri; Method = $Method; Headers = $Headers
+        ErrorAction = 'Stop'; TimeoutSec = 25; MaximumRedirection = 0
+    }
+    if ($Payload) {
+        $request.ContentType = 'application/json; charset=utf-8'
+        $request.Body = ConvertTo-Json -InputObject $Payload -Depth 6 -Compress
+    }
+    try { return (Invoke-RestMethod @request) }
+    catch {
+        $status = $_.Exception.Response.StatusCode
+        if ($status) { throw "issue API returned HTTP $([int]$status) for $Method $Uri" }
+        throw "issue API request failed for $Method $Uri"
+    }
+}
+
+function _GxIssueMode {
+    param([hashtable]$o)
+    $action = (_GxFirst $o.Action 'pull').ToLowerInvariant()
+    $remote = _GxFirst $o.Remote 'origin'
+    _GxHeader 'issue' $remote
+    if ($action -notin 'create', 'pull') { _GxRow 'fail' 'issue' 'use issue create or issue pull <number>'; return }
+    if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
+    $repo = _GxParseUrl (_GxRemoteUrl $remote)
+    if (-not $repo -or -not $repo.Namespace -or $repo.Server -notmatch '^[A-Za-z0-9.-]+(:\d+)?$') {
+        _GxRow 'fail' 'remote' "no hosted repository found for $remote"
+        return
+    }
+    $inferred = _GxInferType $repo.Server 'custom'
+    $provider = if ($o.TypeBound) { $o.Type } else { $inferred }
+    if ($provider -notin 'github', 'gitlab', 'gitea', 'forgejo') {
+        _GxRow 'fail' 'provider' "map $($repo.Server) under hosts in GX config or pass -OriginType for this remote"
+        return
+    }
+    $number = 0L
+    $destination = $null
+    try {
+        if ($action -eq 'pull') {
+            if (-not [long]::TryParse($o.Number, [ref]$number) -or $number -le 0) { throw 'supply a positive issue number' }
+            $destination = _GxFirst $o.File "gx-issue-$number.md"
+            if ((Test-Path -LiteralPath $destination) -and -not $o.Force) { throw "file already exists: $destination (use -Force to replace it)" }
+        }
+
+        $draft = @{}
+        $draftBody = ''
+        if ($action -eq 'create' -and $o.File) {
+            $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($o.File)
+            $draftBody = [System.IO.File]::ReadAllText($file)
+            if ($draftBody -match '(?s)\A---\r?\n(?<metadata>.*?)\r?\n---(?:\r?\n|\z)(?<body>.*)\z') {
+                $draftBody = $Matches['body']
+                $draft = ConvertFrom-Json -InputObject $Matches['metadata'] -AsHashtable -ErrorAction Stop
+                if ($draft -isnot [hashtable]) { throw 'issue front matter must contain a JSON object' }
+            }
+        }
+        $title = _GxFirst $o.Title $draft.title
+        $body = if ($o.BodyBound) { $o.Body } else { $draftBody }
+        $labels = if ($o.LabelBound) { @($o.Label) } else { @($draft.labels) }
+        $assigned = if ($o.AssignedBound) { @($o.Assigned) } else { @($draft.assigned) }
+        $priority = _GxFirst $o.Priority $draft.priority
+        if ($action -eq 'create') {
+            if (-not $title) { throw 'supply -Title or a title in the Markdown front matter' }
+            if ($priority -and $priority -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*$') { throw 'priority must be a single name such as medium' }
+            if ($priority) {
+                $labels = @($labels | Where-Object { $_ -notlike 'priority:*' }) + "priority:$($priority.ToLowerInvariant())"
+            }
+            $labels = @($labels | Where-Object { $_ } | Select-Object -Unique)
+            $assigned = @($assigned | Where-Object { $_ } | Select-Object -Unique)
+            if ($provider -eq 'gitlab' -and @($labels | Where-Object { $_ -match ',' }).Count) {
+                throw 'GitLab issue label names cannot contain a comma'
+            }
+        }
+        if ($script:GxDry) {
+            $script:GxData['issue'] = @{ Action = $action; Provider = $provider; Repository = $repo.Path; Number = $number; Title = $title; Labels = $labels; Assigned = $assigned; File = $destination }
+            _GxRow 'dry' $action "$($repo.Server)/$($repo.Path)"
+            return
+        }
+
+        $sharedApi = $inferred -in 'gitea', 'forgejo' -and $provider -in 'gitea', 'forgejo'
+        $tokenProvider = if ($sharedApi) { $inferred } else { $provider }
+        $tokenVar = _GxFirst $o.TokenVar (_GxHelperVar $repo.Server) $script:GxConfig.Providers[$tokenProvider].TokenVar
+        if ($inferred -ne $provider -and -not $sharedApi -and -not $o.TokenVar) {
+            throw "map $($repo.Server) to $provider in GX config or choose -TokenVar for that host"
+        }
+        $token = [Environment]::GetEnvironmentVariable($tokenVar)
+        if (-not $token) { throw ('set $' + $tokenVar + " to an issue API token for $($repo.Server)") }
+        $script:GxSecrets += $token
+        $server = "https://$($repo.Server)"
+        $encodedRepo = ($repo.Path.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+        if ($provider -ne 'gitlab' -and $repo.Namespace.Contains('/')) { throw "$provider repositories require a single owner in the remote URL" }
+        $headers = @{ Accept = 'application/json' }
+        switch ($provider) {
+            'gitlab' {
+                # Devt's GitLab sync uses an encoded project path and resolves usernames to numeric IDs.
+                $headers['PRIVATE-TOKEN'] = $token
+                $api = "$server/api/v4"
+                $issueUri = "$api/projects/$([uri]::EscapeDataString($repo.Path))/issues"
+            }
+            'github' {
+                $headers.Accept = 'application/vnd.github+json'
+                $headers.Authorization = "Bearer $token"
+                $api = if ($repo.Server -eq 'github.com') { 'https://api.github.com' } else { "$server/api/v3" }
+                $issueUri = "$api/repos/$encodedRepo/issues"
+            }
+            default {
+                $headers.Authorization = "token $token"
+                $api = "$server/api/v1"
+                $issueUri = "$api/repos/$encodedRepo/issues"
+            }
+        }
+        if ($action -eq 'create') {
+            $payload = @{ title = $title }
+            if ($provider -eq 'gitlab') {
+                $payload.description = $body
+                if ($labels.Count) { $payload.labels = $labels -join ',' }
+                if ($assigned.Count) {
+                    $payload.assignee_ids = @(foreach ($name in $assigned) {
+                        $user = _GxIssueApi "$api/users?username=$([uri]::EscapeDataString($name))" $headers |
+                            Where-Object username -ieq $name | Select-Object -First 1
+                        if (-not $user.id) { throw "GitLab user '$name' was not found" }
+                        [long]$user.id
+                    })
+                }
+            } else {
+                $payload.body = $body
+                if ($assigned.Count) { $payload.assignees = $assigned }
+                if ($labels.Count -and $provider -eq 'github') {
+                    foreach ($labelName in $labels) {
+                        [void](_GxIssueApi "$api/repos/$encodedRepo/labels/$([uri]::EscapeDataString($labelName))" $headers)
+                    }
+                    $payload.labels = $labels
+                } elseif ($labels.Count) {
+                    $found = @{}
+                    for ($page = 1; $found.Count -lt $labels.Count; $page++) {
+                        $batch = @(_GxIssueApi "$api/repos/$encodedRepo/labels?page=$page&limit=50" $headers)
+                        if (-not $batch.Count) { break }
+                        foreach ($item in $batch) {
+                            if ($item.name -in $labels) { $found[$item.name] = [long]$item.id }
+                        }
+                    }
+                    $missing = @($labels | Where-Object { -not $found.ContainsKey($_) })
+                    if ($missing.Count) { throw "issue labels not found: $($missing -join ', ')" }
+                    $payload.labels = @($labels | ForEach-Object { $found[$_] })
+                }
+            }
+            $issue = _GxIssueApi $issueUri $headers -Method Post -Payload $payload
+        } else {
+            $issue = _GxIssueApi "$issueUri/$number" $headers
+        }
+        if ($issue.pull_request) { throw "number $number refers to a pull request" }
+        $result = [ordered]@{
+            number = if ($provider -eq 'gitlab') { $issue.iid } else { $issue.number }
+            title = $issue.title
+            state = $issue.state
+            provider = $provider
+            repository = "$($repo.Server)/$($repo.Path)"
+            url = _GxFirst $issue.web_url $issue.html_url
+            labels = @($issue.labels | ForEach-Object { if ($_ -is [string]) { $_ } else { $_.name } } | Where-Object { $_ })
+            assigned = @($issue.assignees | ForEach-Object { _GxFirst $_.login $_.username } | Where-Object { $_ })
+        }
+        $priorityLabel = $result.labels | Where-Object { $_ -like 'priority:*' } | Select-Object -First 1
+        if ($priorityLabel) { $result['priority'] = $priorityLabel.Substring('priority:'.Length) }
+        if (-not $result.number) { throw 'the provider returned no issue number' }
+        $issueBody = if ($provider -eq 'gitlab') { $issue.description } else { $issue.body }
+        $script:GxData['issue'] = @{ Issue = $result; Body = $issueBody; File = $destination }
+        if ($action -eq 'pull') {
+            $markdown = "---`n" + (ConvertTo-Json -InputObject $result -Depth 5 -EscapeHandling EscapeHtml) + "`n---`n" + $issueBody
+            _GxWriteOutputFile $destination $markdown $o.Force
+            _GxRow 'ok' 'file' $destination
+        } else {
+            $ignored = @($labels | Where-Object { $_ -notin $result.labels })
+            $unassigned = @($assigned | Where-Object { $_ -notin $result.assigned })
+            if ($ignored.Count) { _GxRow 'warn' 'labels' "provider omitted: $($ignored -join ', ')" }
+            if ($unassigned.Count) { _GxRow 'warn' 'assigned' "provider omitted: $($unassigned -join ', ')" }
+        }
+        _GxRow 'ok' "issue #$($result.number)" (_GxFirst $result.url $result.title)
+    } catch { _GxRow 'fail' 'issue' $_.Exception.Message }
+}
+
 #endregion
 
 #region Banner and help reference data
@@ -5116,19 +6211,40 @@ function _GxBanner {
         $rows += ($script:GxGlyph.g[$r] + '.' + $script:GxGlyph.x[$r] + '.' + $cur)
     }
     $rows += ('.' * 14)
-    $out = @()
+    $plain = [System.Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt 8; $i += 2) {
         $sb = [System.Text.StringBuilder]::new()
         for ($cx = 0; $cx -lt 14; $cx++) {
             $top = $rows[$i][$cx] -eq '#'; $bot = $rows[$i + 1][$cx] -eq '#'
             if (-not $top -and -not $bot) { [void]$sb.Append(' '); continue }
             $ch = if ($top -and $bot) { [char]0x2588 } elseif ($top) { [char]0x2580 } else { [char]0x2584 }
-            $col = if ($cx -ge 12) { $p.ok } else { $p.label }
-            [void]$sb.Append((_GxC $col ([string]$ch)))
+            [void]$sb.Append($ch)
         }
-        $out += $sb.ToString()
+        $plain.Add($sb.ToString())
     }
-    return $out
+
+    # Token boundaries identify the disconnected G, X, and cursor shapes. Assign
+    # palette roles after geometry is complete so ANSI never affects width math.
+    $tokenObject = ConvertTo-AsciiTokens -Lines $plain.ToArray() -Connectivity 8
+    $tokenColors = @($p.label, $p.mode, $p.ok)
+    $colorMap = [int[,]]::new($tokenObject.Height, $tokenObject.Width)
+    $orderedTokens = @($tokenObject.Tokens | Sort-Object { $_.BoundingBox.X }, { $_.BoundingBox.Y })
+    for ($tokenIndex = 0; $tokenIndex -lt $orderedTokens.Count; $tokenIndex++) {
+        $color = $tokenColors[[Math]::Min($tokenIndex, $tokenColors.Count - 1)]
+        foreach ($cell in $orderedTokens[$tokenIndex].Cells) { $colorMap[$cell[0], $cell[1]] = $color }
+    }
+
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($y = 0; $y -lt $tokenObject.Height; $y++) {
+        $sb = [System.Text.StringBuilder]::new()
+        for ($x = 0; $x -lt $tokenObject.Width; $x++) {
+            $char = [string]$tokenObject.Lines[$y][$x]
+            if ($colorMap[$y, $x]) { [void]$sb.Append((_GxC $colorMap[$y, $x] $char)) }
+            else { [void]$sb.Append($char) }
+        }
+        $out.Add($sb.ToString())
+    }
+    return $out.ToArray()
 }
 
 $script:GxCommon = @(
@@ -5226,7 +6342,7 @@ $script:GxDocs = @{
     unstage = @{ Group = 'everyday'; Order = 10
         Summary  = 'remove paths or selected hunks from the index while preserving worktree content'
         Usage    = @('gx unstage [paths...] [-Patch]')
-        Options  = @(@('-Patch', 'interactively select staged hunks to remove from the index'))
+        Options  = @(,@('-Patch', 'interactively select staged hunks to remove from the index'))
         Examples = @('gx unstage', 'gx unstage src/app.ps1', 'gx unstage src/app.ps1 -Patch')
         Notes    = @('With no paths, unstages the entire index. Before the first commit, gx uses an index-only removal that keeps every worktree file.') }
     undo = @{ Group = 'everyday'; Order = 11
@@ -5236,16 +6352,16 @@ $script:GxDocs = @{
         Examples = @('gx undo', 'gx undo -Count 2') ; Notes = @('Follows first-parent history and stops if a shallow boundary hides the required parent.') }
     tag = @{ Group = 'everyday'; Order = 10
         Summary  = 'list tags and unreleased commits, create annotated tags, bump semver'
-        Usage    = @('gx tag', 'gx tag <name> [-Message text] [-Push]', 'gx tag -Bump patch|minor|major [-Push]', 'gx tag -Delete <name> [-Push -Force]')
+        Usage    = @('gx tag', 'gx tag <name> [-Annotation text] [-Push]', 'gx tag -Bump patch|minor|major [-Push]', 'gx tag -Delete <name> [-Push -Force]')
         Options  = @(
             @('-Bump kind', 'next version from the highest v1.2.3-style tag (keeps a v prefix)'),
-            @('-Message text', 'annotation (default "Release <name>")'),
+            @('-Annotation / -Message text', 'custom annotation (default snapshot, or release for a SemVer -release tag)'),
             @('-Lightweight', 'lightweight tag instead of annotated'),
             @('-Base ref', 'tag a commit other than HEAD'),
             @('-Push', 'push the tag'),
             @('-Force', 'move an existing tag; with -Delete -Push, delete it on the remote too'),
             @('-Count n', 'how many tags to list (0 = all)'))
-        Examples = @('gx tag', 'gx tag -Bump minor -Push', 'gx tag v2.0.0 -Message "The big one" -Push')
+        Examples = @('gx tag', 'gx tag -Bump minor -Push', 'gx tag v2.0.0-release', 'gx tag v2.0.0 -Annotation "The big one"')
         Notes    = @('The list ends with how many commits are unreleased since the last tag, which is your changelog starting point.') }
     log = @{ Group = 'everyday'; Order = 11
         Summary  = 'graph log in the same palette; Compact or Full metadata'
@@ -5277,13 +6393,15 @@ $script:GxDocs = @{
         Summary  = 'origin (or another remote), push url and the env-reading credential helper'
         Usage    = @('gx setup [-Name repo] [-Namespace ns] [-Push] [options]')
         Options  = @(
-            @('-OriginType t', 'gitlab | github | gitea | custom (default from config originType; inferred from an existing remote)'),
+            @('-OriginType t', 'gitlab | github | gitea | forgejo | custom (default from config originType; inferred from an existing remote)'),
             @('-Server host[:port]', 'self-hosted server'), @('-Name / -Namespace / -User', 'override what is resolved from the remote or folder'),
             @('-Remote name', 'configure a remote other than origin (e.g. upstream)'), @('-TokenVar VAR', 'override the token environment variable for this setup'),
             @('-TokenStorage', 'Env (default: clean url + helper) | Url (plaintext, opt-in) | Manager (your credential manager)'),
             @('-PushUrl url', 'separate push url'), @('-Push', 'push -u afterwards'), @('-Force', 'allow repointing a remote to a different host or repo'))
         Examples = @('gx setup', 'gx setup -Push', 'gx setup -Remote upstream -Namespace other -Name tool', 'gx setup -TokenStorage Url')
-        Notes    = @('Migrates a remote that still has user:token@ in its URL. Fills user.name/email from the config identity when the repo has none.') }
+        Notes    = @('Repointing replaces the selected remote''s old fetch and push overrides. Pass -PushUrl to keep a separate push destination.',
+                     '-Push publishes the selected branch and sets upstream tracking. Setup -Force does not force the Git push.',
+                     'Migrates embedded tokens. Fills user.name/email from the config identity when the repo has none.') }
     init = @{ Group = 'repo'; Order = 2
         Summary  = 'git init, scaffolds, optional first commit, then setup'
         Usage    = @('gx init [-Message "first commit"] [-Push] [-Gitignore node,os] [-Readme] [-License MIT]')
@@ -5313,10 +6431,32 @@ $script:GxDocs = @{
         Notes    = @('Each block is marked "# gx:<name>" so re-running adds nothing twice. Warns about tracked files that now match.') }
     config = @{ Group = 'repo'; Order = 6
         Summary  = 'show the effective configuration, or write an example config file'
-        Usage    = @('gx config [-Reload]', 'gx config -Create [-Force]')
+        Usage    = @('gx config [-Reload]', 'gx config [reload]', 'gx config -Create [-Force]')
         Options  = @(@('-Create', 'write ~/.gx.json (or $env:GX_CONFIG) with an example'), @('-Reload', 'reload the file and show the effective settings'))
-        Examples = @('gx config', 'gx config -Create', 'gx config -Reload')
-        Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.') }
+        Examples = @('gx config', 'gx config -Create', 'gx config -Reload', 'gx config reload')
+        Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.',
+                     'The tui object configures every interactive GX panel; gradients affect border chrome, not command content.') }
+    gitconfig = @{ Group = 'repo'; Order = 7
+        Summary = 'read, change, or export scoped Git settings'
+        Usage = @('gx gitconfig [list|get|set|add|unset|export] [key] [-Scope Local|Global]')
+        Options = @(@('-Scope scope', 'Local by default, or Global'),
+                    @('-Key key / -Value value', 'select a key and supply a value for set or add'),
+                    @('-File path', 'save export as a PowerShell script'),
+                    @('-IncludeSensitive', 'show or export sensitive settings explicitly'),
+                    @('-Force / -DryRun', 'replace an existing export or preview a change'))
+        Examples = @('gx gitconfig list -Scope Global', 'gx gitconfig set pull.ff -Value only', 'gx gitconfig export -Scope Global -File git-settings.ps1')
+        Notes = @('Set replaces existing values, add appends, and unset removes all values for the key.') }
+    issue = @{ Group = 'everyday'; Order = 15
+        Summary = 'create or download issues on the selected remote'
+        Usage = @('gx issue create -Title title [-Body markdown] [-Label names] [-Assigned users] [-Priority name]',
+                  'gx issue create -File draft.md', 'gx issue pull <number> [-File gx-issue-<number>.md]')
+        Options = @(@('-Remote name / -OriginType provider', 'choose the repository and issue provider'),
+                    @('-TokenVar VAR', 'override the provider API token environment variable'),
+                    @('-Title / -Body / -Label / -Assigned', 'issue fields, or overrides for a Markdown draft'),
+                    @('-Priority name', 'attach a label such as priority:medium'),
+                    @('-File path / -Force / -DryRun', 'read a draft or download an issue with optional overwrite or preview'))
+        Examples = @("gx issue create -Title 'Feature request' -Label feature -Assigned sgkens -Priority medium", 'gx issue pull 42')
+        Notes = @('Supports GitHub, GitLab, Gitea, and Forgejo. Downloaded Markdown contains reusable JSON front matter.') }
     check = @{ Group = 'diagnose'; Order = 1
         Summary  = 'does the token work, and does the repo exist? (git ls-remote, no API)'
         Usage    = @('gx check [-Remote r]')
@@ -5408,10 +6548,15 @@ function _GxSemver {
 #endregion
 
 #region Help rendering
-function _GxHelpGroupHeader {
+function _GxEmitHelpGroup {
     param([string]$Text)
     $title = (Get-Culture).TextInfo.ToTitleCase($Text)
-    return (_GxC $script:GxConfig.Palette.dim '░░░▌ ') + (_GxC $script:GxConfig.Palette.label $title) + (_GxC $script:GxConfig.Palette.dim ' ░')
+    if ($null -ne $script:GxPanelBuffer -and $script:GxConfig.Tui.ShowBorder) {
+        $script:GxPanelBuffer.Add(@{ Divider = $title })
+    } else {
+        $p = $script:GxConfig.Palette
+        _GxEmit (' ' + (_GxC $p.dim '░░░▌ ') + (_GxC $p.label $title) + (_GxC $p.dim ' ░'))
+    }
 }
 
 function _GxModeOptionHint {
@@ -5423,44 +6568,50 @@ function _GxModeOptionHint {
         }
     }
     if (-not $names.Count) { return '' }
-    return (_GxClipText ('params  ' + ($names -join ' ')) $Width)
+    return (_GxClipText ($names -join ' ') ([Math]::Max(1, $Width - 4)))
 }
 
 function _GxHelp {
     $p = $script:GxConfig.Palette
+    if ($null -ne $script:GxPanelBuffer) { $script:GxPanelTitle = "$script:GxDisplayName $script:GxDisplayVersion" }
     $lab = { param($t) _GxC $p.label $t }
     $dim = { param($t) _GxC $p.dim $t }
-    Write-Host ''
+    _GxEmit ''
     $b = @(_GxBanner)
     $side = @(
         ('  ' + (& $lab $script:GxDisplayName) + ' ' + (& $dim $script:GxDisplayVersion)),
         ('  ' + 'personal git QOL'),
-        ('  ' + (& $dim 'git-only | no API calls | PowerShell 7.3+')),
+        ('  ' + (& $dim 'Git workflows and issues | PowerShell 7.3+')),
         ('  ' + (& $dim ('config: ' + $script:GxConfigPath + $(if ($script:GxConfigState.Loaded) { '' } else { '  (none)' }))))
     )
-    for ($i = 0; $i -lt 4; $i++) { Write-Host ('  ' + $b[$i] + $side[$i]) }
-    Write-Host ''
-    Write-Host (' ' + (& $lab 'usage') + '   gx [mode] [words...] [options]     ' + (& $dim 'gx <mode> -Help  |  gx help <mode>'))
-    Write-Host ('         ' + (& $dim 'quote a message that contains  # ; | & > < $  or a word starting with -   (PowerShell would eat it)'))
+    for ($i = 0; $i -lt 4; $i++) { _GxEmit ('  ' + $b[$i] + $side[$i]) }
+    _GxEmit ''
+    _GxEmit (' ' + (& $lab 'usage') + '   gx [mode] [words...] [options]     ' + (& $dim 'gx <mode> -Help  |  gx help <mode>'))
+    _GxEmit ('         ' + (& $dim 'quote a message that contains  # ; | & > < $  or a word starting with -   (PowerShell would eat it)'))
     $terminalWidth = _GxTerminalWidth
     foreach ($g in $script:GxGroups) {
-        Write-Host ''
-        Write-Host (' ' + (_GxHelpGroupHeader $g[1]))
+        _GxEmit ''
+        _GxEmitHelpGroup $g[1]
         $modes = @($script:GxDocs.Keys | Where-Object { $script:GxDocs[$_].Group -eq $g[0] } | Sort-Object { $script:GxDocs[$_].Order })
         foreach ($m in $modes) {
             $summary = _GxClipText $script:GxDocs[$m].Summary ([Math]::Max(12, $terminalWidth - 13))
-            Write-Host (Clap -Strings '  ', (_GxC $p.mode $m), $summary -Width 0, 8, 0 -Separator ' ')
+            _GxEmit (Clap -Strings '  ', (_GxC $p.mode $m), $summary -Width 0, 8, 0 -Separator ' ')
             $hint = _GxModeOptionHint $script:GxDocs[$m] ([Math]::Max(12, $terminalWidth - 13))
-            if ($hint) { Write-Host ('             ' + (& $dim $hint)) }
+            if ($hint) {
+                $hintDisplay = (_GxC $p.mode '☾') + ' ' + (_GxC $p.dim (_GxItalic $hint)) + ' ' + (_GxC $p.mode '☽')
+                _GxEmit ('             ' + $hintDisplay)
+            }
         }
     }
-    Write-Host ''
-    Write-Host (' ' + (_GxHelpGroupHeader 'everywhere'))
-    foreach ($o in $script:GxCommon) { Write-Host (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
-    Write-Host ''
-    Write-Host (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR')
-    Write-Host (' ' + (& $lab 'exit') + '  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)')
-    Write-Host ''
+    _GxEmit ''
+    _GxEmitHelpGroup 'everywhere'
+    foreach ($o in $script:GxCommon) { _GxEmit (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
+    _GxEmit ''
+    _GxEmit (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  FORGEJO_API_KEY')
+    _GxEmit '       GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR'
+    _GxEmit (' ' + (& $lab 'exit') + '  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)')
+    if ($script:GxStandaloneHint) { _GxEmit (' ' + (& $dim ('tip: `. ' + $script:GxStandalonePath + '` defines the gx command for this session; add that line to $PROFILE to keep it.'))) }
+    _GxEmit ''
 }
 
 function _GxModeHelp {
@@ -5472,28 +6623,29 @@ function _GxModeHelp {
         return
     }
     $d = $script:GxDocs[$key]
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'gx') + ' ' + (_GxC $p.mode $key) + '  ' + (_GxC $p.dim ('- ' + $d.Summary)))
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'usage'))
-    foreach ($u in $d.Usage) { Write-Host ('   ' + $u) }
+    if ($null -ne $script:GxPanelBuffer) { $script:GxPanelTitle = "gx help  ▸  $key" }
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'gx') + ' ' + (_GxC $p.mode $key) + '  ' + (_GxC $p.dim ('- ' + $d.Summary)))
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'usage'))
+    foreach ($u in $d.Usage) { _GxEmit ('   ' + $u) }
     if ($d.Options.Count) {
-        Write-Host ''
-        Write-Host (' ' + (_GxC $p.label 'options'))
+        _GxEmit ''
+        _GxEmit (' ' + (_GxC $p.label 'options'))
         $w = [Math]::Min(34, ($d.Options | ForEach-Object { $_[0].Length } | Measure-Object -Maximum).Maximum)
-        foreach ($o in $d.Options) { Write-Host ('   ' + (Pad-AnsiString (_GxC $p.mode $o[0]) $w) + '  ' + $o[1]) }
+        foreach ($o in $d.Options) { _GxEmit ('   ' + (Pad-AnsiString (_GxC $p.mode $o[0]) $w) + '  ' + $o[1]) }
     }
-    Write-Host ''
-    Write-Host (' ' + (_GxC $p.label 'examples'))
-    foreach ($e in $d.Examples) { Write-Host ('   ' + (_GxC $p.dim '$') + ' ' + (_GxC $p.ok $e)) }
+    _GxEmit ''
+    _GxEmit (' ' + (_GxC $p.label 'examples'))
+    foreach ($e in $d.Examples) { _GxEmit ('   ' + (_GxC $p.dim '$') + ' ' + (_GxC $p.ok $e)) }
     if ($d.Notes.Count) {
-        Write-Host ''
-        Write-Host (' ' + (_GxC $p.label 'notes'))
-        foreach ($n in $d.Notes) { Write-Host ('   ' + (_GxC $p.dim $n)) }
+        _GxEmit ''
+        _GxEmit (' ' + (_GxC $p.label 'notes'))
+        foreach ($n in $d.Notes) { _GxEmit ('   ' + (_GxC $p.dim $n)) }
     }
-    Write-Host ''
-    Write-Host ('   ' + (_GxC $p.dim 'everywhere: -DryRun -Quiet -PassThru -Json -CommandTrace -Debug -Force   (gx -Help lists them)'))
-    Write-Host ''
+    _GxEmit ''
+    _GxEmit ('   ' + (_GxC $p.dim 'everywhere: -DryRun -Quiet -PassThru -Json -CommandTrace -Debug -Force   (gx -Help lists them)'))
+    _GxEmit ''
 }
 #endregion
 
@@ -5558,7 +6710,7 @@ function gx {
         gx - personal git QOL: https remotes with env-var tokens, commit/push/pull/sync, branches, tags, sweep, diagnose.
 
     .DESCRIPTION
-        Git-only (no API calls). Default Env storage keeps tokens out of .git/config: a host-scoped credential helper
+        Git workflows use Git. Issue commands use the selected provider's API. Default Env storage keeps tokens out of .git/config: a host-scoped credential helper
         reads them from an environment variable at push/pull time. Every mode prints a colourised status list, sets $LASTEXITCODE, and
         can return a result object (-PassThru) or JSON (-Json).
 
@@ -5603,7 +6755,7 @@ function gx {
         [Parameter(Position = 0)]
         [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                      'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                     'Check', 'Doctor', 'Sweep', 'Semver', 'Help')]
+                     'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Issue', 'Help')]
         [string]$Mode,
 
         # Remaining words: Add = paths | Commit = the message (no quotes needed) | Log/Diff = paths | Clone = repo | Mirror = url
@@ -5614,7 +6766,7 @@ function gx {
         [switch]$Help,
 
         # setup / init / clone
-        [ValidateSet('gitlab', 'github', 'gitea', 'custom')]
+        [ValidateSet('gitlab', 'github', 'gitea', 'forgejo', 'custom')]
         [string]$OriginType = $script:GxConfig.OriginType,
         [string]$Server,
         [string]$Name,
@@ -5693,6 +6845,7 @@ function gx {
         [switch]$Intent,
         [ValidateSet('major', 'minor', 'patch')]
         [string]$Bump,
+        [string]$Annotation,
         [switch]$Lightweight,
 
         # branch / switch / open / config / ignore
@@ -5702,6 +6855,13 @@ function gx {
         [string]$Delete,
         [switch]$Print,
         [switch]$List,
+        [string]$Key,
+        [AllowEmptyString()][string]$Value,
+        [switch]$IncludeSensitive,
+        [string]$Title,
+        [Alias('Labels')][string[]]$Label,
+        [Alias('Assignee')][string[]]$Assigned,
+        [string]$Priority,
 
         # doctor / sweep
         [switch]$Fix,
@@ -5728,11 +6888,12 @@ function gx {
         [string[]]$PatchTypes
     )
 
-    _GxLoadConfig
+    if ($Mode -notin 'Config', 'Log', 'Diff' -and $script:GxConfigStamp -ne (_GxConfigStamp)) { _GxLoadConfig }
     if (-not $PSBoundParameters.ContainsKey('OriginType')) { $OriginType = $script:GxConfig.OriginType }
 
     $script:GxDry      = [bool]$DryRun
     $script:GxQuiet    = [bool]($Quiet -or $Json)
+    $script:GxPassThru = [bool]$PassThru
     $script:GxNonInteractive = [bool]($Quiet -or $Json -or $PassThru)
     $script:GxColorOn  = _GxUseColor
     $script:GxOk       = $true
@@ -5741,6 +6902,9 @@ function gx {
     $script:GxLastLink = $null
     $script:GxDir      = $null
     $script:GxSecrets  = @()
+    $script:GxPanelBuffer = $null
+    $script:GxPanelTitle = ''
+    $script:GxLogInPanel = $false
     $script:GxTrace     = [bool]$CommandTrace
     $script:GxDebug = [bool]$PSBoundParameters['Debug']
     $script:GxDebugCommands = [System.Collections.Generic.List[object]]::new()
@@ -5750,14 +6914,17 @@ function gx {
     if ($CommandTrace) { $script:GxTraceLog = [System.Collections.Generic.List[object]]::new() }   # not `= if (...) { List }`: the pipeline would unroll an empty list to $null
     $script:GxTraceMode = $(if ($Mode) { $Mode } else { 'Status' })
     $script:GxJqPath = $(if ($Json) { _GxFindJq } else { $null })
+    $words = @($Target | Where-Object { $_ })
+    $first = if ($words.Count) { $words[0] } else { $null }
+    if ($Mode -eq 'Config' -and ($Reload -or $first -eq 'reload') -and -not $Help -and -not $Create) { _GxLoadConfig }
     $names = @($script:GxConfig.Providers.Values | ForEach-Object { $_.TokenVar }) + @($TokenVar)
     foreach ($n in $names) {
         if ($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $script:GxSecrets += $v } }
     }
 
-    $words = @($Target | Where-Object { $_ })
-    $first = if ($words.Count) { $words[0] } else { $null }
     $paths = @(); if ($File) { $paths += $File }; $paths += $words
+    $panelMode = if ($Help -or $Mode -eq 'Help') { 'help' } elseif ($Mode) { $Mode.ToLower() } else { 'status' }
+    if (_GxUseTuiPanel) { _GxBeginPanel "gx $panelMode" }
 
     $setupOpts = @{
         Type = $OriginType; TypeBound = $PSBoundParameters.ContainsKey('OriginType')
@@ -5812,7 +6979,6 @@ function gx {
             if ($runAction) {
             switch ($Mode) {
                 'Status' { _GxStatus @{ Detail = $Detail } }
-                'Add' { _GxAdd @{ Paths = @($words) + @($Add); All = [bool]($All -or $AddAll); Tracked = [bool]$Tracked } }
                 'Setup'  { _GxSetup $setupOpts }
                 'Init' {
                     $setupOpts.Message = $Message; $setupOpts.Body = $Body; $setupOpts.CommitType = $Type; $setupOpts.Scope = $Scope
@@ -5843,11 +7009,15 @@ function gx {
                 'Switch' { _GxSwitch @{ Name = $first; Create = [bool]$Create; Base = $Base; Remote = $Remote; Live = [bool]$Live } }
                 'Rebase' { _GxRebase @{ Base = (_GxFirst $Base $first); Continue = [bool]$Continue; Abort = [bool]$Abort; Skip = [bool]$Skip
                                          Autostash = [bool]$Autostash; Interactive = [bool]$Interactive; UpdateRefs = [bool]$UpdateRefs } }
+                'Add' {
+                    _GxStage @{ Action = 'add'; Paths = @($words) + @($Add | Where-Object { $_ })
+                                All = [bool]($All -or $AddAll); Tracked = [bool]$Tracked; Patch = [bool]$Patch; Intent = [bool]$Intent }
+                }
                 'Stage'  { _GxStage @{ Paths = @($words); All = [bool]$All; Tracked = [bool]$Tracked; Patch = [bool]$Patch; Intent = [bool]$Intent } }
                 'Unstage' { _GxUnstage @{ Paths = @($words); Patch = [bool]$Patch } }
                 'Undo'   { _GxUndo @{ Count = $Count; Force = [bool]$Force } }
                 'Tag' {
-                    _GxTag @{ Name = $first; Bump = $Bump; Message = $Message; Lightweight = [bool]$Lightweight; Base = $Base; Push = [bool]$Push
+                    _GxTag @{ Name = $first; Bump = $Bump; Message = $Message; Annotation = $Annotation; Lightweight = [bool]$Lightweight; Base = $Base; Push = [bool]$Push
                               Force = [bool]$Force; Delete = $Delete; Remote = $Remote; Count = $Count }
                 }
                 'Open' {
@@ -5859,6 +7029,23 @@ function gx {
                         _GxRow 'fail' 'config' 'Edit providers.<provider>.tokenVar in the config file. -TokenVar applies to repository commands.'
                     } else {
                         _GxConfigMode @{ Create = [bool]$Create; Force = [bool]$Force }
+                    }
+                }
+                'Gitconfig' {
+                    _GxGitConfigMode @{
+                        Action = $first; PositionalKey = $words[1]; Scope = $Scope; Key = $Key; Value = $Value
+                        ValueBound = $PSBoundParameters.ContainsKey('Value'); File = $File
+                        IncludeSensitive = [bool]$IncludeSensitive; Force = [bool]$Force
+                    }
+                }
+                'Issue' {
+                    _GxIssueMode @{
+                        Action = $first; Number = $words[1]; Remote = $Remote; Type = $OriginType
+                        TypeBound = $PSBoundParameters.ContainsKey('OriginType'); TokenVar = $TokenVar
+                        Title = $Title; Body = $Body; BodyBound = $PSBoundParameters.ContainsKey('Body')
+                        Label = $Label; LabelBound = $PSBoundParameters.ContainsKey('Label')
+                        Assigned = $Assigned; AssignedBound = $PSBoundParameters.ContainsKey('Assigned')
+                        Priority = $Priority; File = $File; Force = [bool]$Force
                     }
                 }
                 'Check'  { _GxCheck @{ Remote = $Remote } }
@@ -5885,6 +7072,8 @@ function gx {
         _GxTraceSummary
         if ($script:GxDebug) { $script:GxData['debug'] = $script:GxDebugCommands.ToArray() }
     } finally {
+        _GxFlushPanel -Wrap:$script:GxLogInPanel -PageLog:($script:GxLogInPanel -and -not $NoPager)
+        $script:GxPanelBuffer = $null
         $script:GxTrace = $false           # never leave tracing on: tab completion runs git through the same wrapper
         $script:GxDebug = $false
         $script:GxInvocationActive = $false
@@ -5916,9 +7105,9 @@ _GxLoadConfig
 # ---------------------------------------------------------------------
 if ($MyInvocation.InvocationName -ne '.') {
     if ($PSBoundParameters.Count -eq 0) {
+        $script:GxStandaloneHint = $true
+        $script:GxStandalonePath = $MyInvocation.MyCommand.Path
         gx help
-        Write-Host ('  ' + (_GxC $script:GxConfig.Palette.dim ('tip: `. ' + $MyInvocation.MyCommand.Path + '` defines the gx command for this session; add that line to $PROFILE to keep it.')))
-        Write-Host ''
         exit 0
     }
     gx @PSBoundParameters

@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 <#
     gx test-suite (Pester 5).   Run:   Invoke-Pester ./tests -Output Detailed
@@ -252,6 +252,48 @@ Describe 'gx' {
             $script:GxConfig.TokenHelperShell | Should -Be 'PowerShell'
             $script:GxConfigState.Notes -join ' ' | Should -Match 'tokenHelperShell'
         }
+        It 'merges partial TUI settings over safe defaults' {
+            Write-GxConfig @{ tui = @{ borderStyle = 'Double'; padding = 2; titleAlign = 'Center'; gradient = @{ mode = 'PerToken'; start = @(10, 20, 30) } } }
+            $script:GxConfig.Tui.BorderStyle | Should -Be 'Double'
+            $script:GxConfig.Tui.ShowBorder | Should -BeTrue
+            $script:GxConfig.Tui.Padding | Should -Be 2
+            $script:GxConfig.Tui.TitleAlign | Should -Be 'Center'
+            $script:GxConfig.Tui.Gradient.Mode | Should -Be 'PerToken'
+            $script:GxConfig.Tui.Gradient.Steps | Should -Be 4
+            $script:GxConfig.Tui.Gradient.Start | Should -Be @(10, 20, 30)
+            $script:GxConfig.Tui.Gradient.End | Should -Be @(255, 0, 150)
+        }
+        It 'disables borders through the JSON config' {
+            Write-GxConfig @{ tui = @{ showBorder = $false } }
+            $config = gx config -Quiet -PassThru
+            $config.Data.config.Tui.Enabled | Should -BeTrue
+            $config.Data.config.Tui.ShowBorder | Should -BeFalse
+        }
+        It 'accepts <Steps> gradient steps from JSON' -ForEach @(@{ Steps = 2 }, @{ Steps = 6 }) {
+            Write-GxConfig @{ tui = @{ gradient = @{ steps = $Steps } } }
+            (gx config -Quiet -PassThru).Data.config.Tui.Gradient.Steps | Should -Be $Steps
+        }
+        It 'keeps the default when gradient.steps is <Steps>' -ForEach @(
+            @{ Steps = 1 }, @{ Steps = 7 }, @{ Steps = 3.5 }, @{ Steps = $null }
+        ) {
+            Write-GxConfig @{ tui = @{ gradient = @{ steps = $Steps } } }
+            $script:GxConfig.Tui.Gradient.Steps | Should -Be 4
+            $script:GxConfigState.Notes | Should -Contain 'tui.gradient.steps must be an integer from 2 to 6'
+        }
+        It 'retains TUI defaults and reports invalid or unknown nested settings' {
+            Write-GxConfig @{ tui = @{ borderStyle = 'Glow'; showBorder = 'false'; padding = 99; borderRole = 'missing'; extra = 1; gradient = @{ colorMode = 'Ansi16'; start = @(999, 0); extra = 1 } } }
+            $script:GxConfig.Tui.BorderStyle | Should -Be 'Rounded'
+            $script:GxConfig.Tui.ShowBorder | Should -BeTrue
+            $script:GxConfig.Tui.Padding | Should -Be 1
+            $script:GxConfig.Tui.BorderRole | Should -Be 'dim'
+            $script:GxConfig.Tui.Gradient.ColorMode | Should -Be 'Auto'
+            $script:GxConfig.Tui.Gradient.Start | Should -Be @(0, 150, 255)
+            $notes = $script:GxConfigState.Notes -join ' '
+            $notes | Should -Match 'tui\.borderStyle'
+            $notes | Should -Match 'tui\.showBorder'
+            $notes | Should -Match 'tui\.gradient\.start'
+            $notes | Should -Match 'tui\.extra'
+        }
         It 'maps self-hosted hosts to a provider type' {
             Write-GxConfig @{ hosts = @{ 'git.corp.example' = 'gitlab'; 'code.example' = 'gitea' } }
             _GxInferType 'git.corp.example' 'custom' | Should -Be 'gitlab'
@@ -281,6 +323,47 @@ Describe 'gx' {
         It 'reports unknown keys' {
             Write-GxConfig @{ user = 'x'; usre = 'typo' }
             $script:GxConfigState.Unknown | Should -Contain 'usre'
+        }
+        It 'reloads edited palette settings and understands the pallete spelling' {
+            Write-GxConfig @{ palette = @{ label = 20 } }
+            '{"pallete":{"label":42,"subject":75,"body":245,"author":81,"date":109,"modified":214,"untracked":244}}' |
+                Set-Content -LiteralPath $env:GX_CONFIG
+            gx config -Quiet | Out-Null
+            $script:GxConfig.Palette.label | Should -Be 20
+            $state = gx config reload -Quiet -PassThru
+            $state.Data.config.Loaded | Should -BeTrue
+            $state.Data.config.Unknown | Should -BeNullOrEmpty
+            $script:GxConfigState.Notes | Should -BeNullOrEmpty
+            $script:GxConfig.Palette.label | Should -Be 42
+            $script:GxConfig.Palette.subject | Should -Be 75
+            $script:GxConfig.Palette.untracked | Should -Be 244
+            '{"pallete":{"label":42},"palette":{"label":84}}' | Set-Content -LiteralPath $env:GX_CONFIG
+            gx config reload -Quiet | Out-Null
+            $script:GxConfig.Palette.label | Should -Be 84
+        }
+        It 'accepts xterm palette endpoints and keeps defaults for invalid codes' {
+            Write-GxConfig @{ palette = @{ staged = 0; created = 255; modified = -1; deleted = 256 } }
+            $script:GxConfig.Palette.staged | Should -Be 0
+            $script:GxConfig.Palette.created | Should -Be 255
+            $script:GxConfig.Palette.modified | Should -Be (_GxDefaultConfig).Palette.modified
+            $script:GxConfig.Palette.deleted | Should -Be 203
+            $script:GxConfigState.Notes | Should -Contain 'palette.modified must be an integer from 0 to 255'
+            $script:GxConfigState.Notes | Should -Contain 'palette.deleted must be an integer from 0 to 255'
+        }
+        It 'applies the configured bracket, key, value, and type colours to config output' {
+            Write-GxConfig @{ palette = @{ kvBracket = 22; kvKey = 28; kvValue = 33; kvType = 50 } }
+            Mock _GxUseColor { $true }
+            Mock _GxUseTuiPanel { $false }
+            $noColor = $env:NO_COLOR
+            try {
+                $env:NO_COLOR = $null
+                $output = ((& { gx config } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+                $esc = [char]27
+                $output | Should -Match "$esc\[1;38;5;22m\{"
+                $output | Should -Match "$esc\[1;38;5;28mbranch"
+                $output | Should -Match "$esc\[1;38;5;33mmain"
+                $output | Should -Match "$esc\[1;38;5;50mCONFVAL"
+            } finally { $env:NO_COLOR = $noColor }
         }
         It 'survives invalid JSON (warns, keeps defaults)' {
             $path = Join-Path $script:Sandbox 'broken.json'; Set-Content $path '{ not json'
@@ -414,6 +497,36 @@ Describe 'gx' {
     }
 
     Describe 'setup' {
+        It 'configures an unborn branch for a plain Git push and subsequent pull' {
+            [void](New-Remote 's-first-push')
+            New-TestRepo 's-first-push' | Out-Null
+            (gx setup -Quiet -PassThru).Ok | Should -BeTrue
+            (git config branch.main.remote) | Should -Be 'origin'
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+            (git config remote.origin.fetch) | Should -Be '+refs/heads/*:refs/remotes/origin/*'
+            Add-Commit 'initial.txt' 'new' 'chore: first commit'
+            git -c push.autoSetupRemote=false push -q
+            $LASTEXITCODE | Should -Be 0
+            git pull -q --ff-only
+            $LASTEXITCODE | Should -Be 0
+        }
+        It 'configures a custom host with manager authentication and no token variable' {
+            $url = 'https://git.example.org/sgkens/s-manager-custom.git'
+            [void](New-Remote 's-manager-custom' $url)
+            New-TestRepo 's-manager-custom' -Commit | Out-Null
+            $r = gx setup -OriginType custom -Server git.example.org -TokenStorage Manager -Push -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            (git config remote.origin.url) | Should -Be $url
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be 'origin/main'
+        }
+        It 'retains usable config when the first push fails' {
+            New-TestRepo 's-initial-refusal' -Commit | Out-Null
+            Mock _GxDoPush { _GxRow 'fail' 'push' 'rejected by test remote'; $false }
+            $result = gx setup -Push -Quiet -PassThru
+            $result.Ok | Should -BeFalse
+            (git config branch.main.remote) | Should -Be 'origin'
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+        }
         It 'writes a clean url, a helper, and no token' {
             New-TestRepo 's-clean' -Commit | Out-Null
             $r = gx setup -Name s-clean -PassThru -Quiet
@@ -496,6 +609,72 @@ Describe 'gx' {
             (git config --local --get remote.origin.url) | Should -Match 's-guard'
             (gx setup -Name other -Force -PassThru -Quiet).Ok | Should -BeTrue
             (git config --local --get remote.origin.url) | Should -Match 'other'
+        }
+        It 'migrates a GitLab checkout to GitHub with clean fetch, push, and upstream routing' {
+            [void](New-Remote 's-migrate-gh' 'https://github.com/sgkens/s-migrate-provider.git')
+            New-Linked 's-migrate-provider' | Out-Null
+            git config protocol.https.allow never
+            git remote add legacy 'https://gitlab.com/sgkens/s-migrate-provider.git'
+            git config --add remote.origin.url 'https://gitlab.com/sgkens/old-fetch.git'
+            git config --replace-all remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main'
+            git config --add remote.origin.pushurl 'https://gitlab.com/sgkens/s-migrate-provider.git'
+            git config --add remote.origin.pushurl 'https://gitlab.com/sgkens/old-push.git'
+            git config remote.origin.push refs/heads/main:refs/heads/old
+            git config remote.origin.mirror true
+            git config branch.main.pushRemote legacy
+            git config remote.pushDefault legacy
+
+            $before = LocalCfg
+            (gx setup -OriginType github -Quiet -PassThru).Ok | Should -BeFalse
+            (gx setup -OriginType github -Force -Push -DryRun -Quiet -PassThru).Ok | Should -BeTrue
+            LocalCfg | Should -Be $before
+
+            $local = (Get-Location).Path
+            $github = Join-Path $script:Sandbox 'remotes/s-migrate-gh.git'
+            $gitlab = Join-Path $script:Sandbox 'remotes/s-migrate-provider.git'
+            $r = gx setup -OriginType github -Force -Push -Quiet -PassThru
+            $r.Ok | Should -BeTrue -Because (($r.Rows | Where-Object Level -in 'fail', 'detail').Value -join ' ')
+            (Row $r 'token').Value | Should -Match 'GITHUB_API_KEY'
+            @(git config --local --get-all remote.origin.url) | Should -Be @('https://github.com/sgkens/s-migrate-provider.git')
+            (git config --local --get-all remote.origin.fetch) | Should -Be '+refs/heads/*:refs/remotes/origin/*'
+            foreach ($key in 'pushurl', 'push', 'mirror') { (git config --local --get-all "remote.origin.$key") | Should -BeNullOrEmpty }
+            (git config branch.main.remote) | Should -Be 'origin'
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+            (git config branch.main.pushRemote) | Should -Be 'origin'
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be 'origin/main'
+            (git -C $github rev-parse main) | Should -Be (git rev-parse HEAD)
+            (git -C $github for-each-ref --format='%(refname)') | Should -Be 'refs/heads/main'
+
+            $peer = Join-Path $script:Sandbox 'migration-peer'
+            git clone -q $github $peer
+            Set-Location $peer
+            Add-Commit 'from-github.txt' 'new' 'fix: GitHub update'
+            git push -q
+            Set-Location $local
+            git update-ref -d refs/remotes/origin/main
+            (gx pull -Quiet -PassThru).Ok | Should -BeTrue
+            Test-Path from-github.txt | Should -BeTrue
+            Add-Commit 'to-github.txt' 'new' 'fix: next push'
+            git push -q
+            (git -C $github rev-parse main) | Should -Be (git rev-parse HEAD)
+            (git -C $gitlab rev-parse main) | Should -Not -Be (git rev-parse HEAD)
+        }
+        It 'infers an explicit server and retains a requested push URL across a migration' {
+            New-Linked 's-migrate-server' | Out-Null
+            $pushUrl = 'https://github.com/other/s-migrate-server.git'
+            $r = gx setup -Server github.com -PushUrl $pushUrl -Force -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            (Row $r 'token').Value | Should -Match 'GITHUB_API_KEY'
+            (git config --local --get remote.origin.url) | Should -Be 'https://github.com/sgkens/s-migrate-server.git'
+            (git config --local --get remote.origin.pushurl) | Should -Be $pushUrl
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+        }
+        It 'installs the push provider helper when a separate HTTPS destination has its own token' {
+            New-TestRepo 's-split-helpers' -Commit | Out-Null
+            $r = gx setup -PushUrl 'https://github.com/sgkens/s-split-helpers.git' -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            _GxHelperVar 'gitlab.com' | Should -Be 'GITLAB_API_KEY'
+            _GxHelperVar 'github.com' | Should -Be 'GITHUB_API_KEY'
         }
         It 'fails clearly when the token variable is unset (and only warns under -DryRun)' {
             New-TestRepo 's-notok' -Commit | Out-Null
@@ -596,6 +775,131 @@ Describe 'gx' {
             $r = gx setup -Name s-pushed -Push -PassThru -Quiet
             $r.Ok | Should -BeTrue
             (git -C (Join-Path $script:Sandbox 'remotes/s-pushed.git') for-each-ref --format='%(refname)') | Should -Contain 'refs/heads/main'
+        }
+    }
+
+    Describe 'Git config administration' {
+        It 'reads and changes only the requested scope and supports a dry run' {
+            New-TestRepo 'gitconfig-scoped' -Commit | Out-Null
+            (gx gitconfig set gxTest.setting -Value 'global' -Scope Global -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig set gxTest.setting -Value 'local' -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig set gxTest.setting -Value 'preview' -Scope Global -DryRun -PassThru -Quiet).Ok | Should -BeTrue
+            (gx gitconfig get gxTest.setting -Scope Local -Quiet -PassThru).Data.gitconfig.Entries.Value | Should -Be 'local'
+            (gx gitconfig get gxTest.setting -Scope Global -Quiet -PassThru).Data.gitconfig.Entries.Value | Should -Be 'global'
+            (gx gitconfig unset gxTest.setting -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig get gxTest.setting -Quiet -PassThru).Ok | Should -BeFalse
+            (gx gitconfig get gxTest.setting -Scope Global -Quiet -PassThru).Data.gitconfig.Entries.Value | Should -Be 'global'
+        }
+        It 'exports repeated, quoted and multiline values as replayable PowerShell' {
+            New-TestRepo 'gitconfig-source' -Commit | Out-Null
+            $value = "quote 'and`nline two'"
+            (gx gitconfig set gxTest.repeat -Value 'first' -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig add gxTest.repeat -Value $value -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig set gxTest.empty -Value '' -Quiet -PassThru).Ok | Should -BeTrue
+            $file = Join-Path $script:Sandbox 'gitconfig-export.ps1'
+            (gx gitconfig export -File $file -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig export -File $file -Quiet -PassThru).Ok | Should -BeFalse
+            New-TestRepo 'gitconfig-target' -Commit | Out-Null
+            & $file
+            $entries = (gx gitconfig get gxTest.repeat -Quiet -PassThru).Data.gitconfig.Entries
+            @($entries.Value) | Should -Be @('first', $value)
+            (gx gitconfig get gxTest.empty -Quiet -PassThru).Data.gitconfig.Entries[0].Value | Should -Be ''
+        }
+        It 'redacts credentials in reads and omits them from an export by default' {
+            New-TestRepo 'gitconfig-secret' -Commit | Out-Null
+            git config --local http.extraheader 'Authorization: Bearer synthetic-secret'
+            $result = gx gitconfig list -Quiet -PassThru
+            ($result.Data.gitconfig.Entries | Where-Object Key -eq 'http.extraheader').Value | Should -Be '[redacted]'
+            (gx gitconfig export -Quiet) | Should -Not -Match 'extraheader|synthetic-secret'
+            (gx gitconfig export -Quiet -IncludeSensitive) | Should -Match 'synthetic-secret'
+        }
+    }
+
+    Describe 'hosted issues' {
+        BeforeEach {
+            New-TestRepo ('issue-' + [guid]::NewGuid().ToString('N').Substring(0, 6)) -Commit | Out-Null
+            $env:GX_TEST_FORGE_TOKEN = 'synthetic-issue-token'
+        }
+        AfterEach {
+            Remove-Item Env:GX_TEST_FORGE_TOKEN -ErrorAction SilentlyContinue
+            Reset-GxConfig
+        }
+        It 'previews creation without an API call' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi { throw 'unexpected API request' }
+            $r = gx issue create -Title 'Feature Request' -Label feature -Assigned sgkens -Priority medium -DryRun -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Labels | Should -Be @('feature', 'priority:medium')
+            Should -Invoke _GxIssueApi -Times 0 -Exactly
+        }
+        It 'creates a GitHub issue with assignees and priority labels' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                if ($Method -eq 'Post') {
+                    @{ number = 42; title = $Payload.title; html_url = 'https://github.com/owner/repo/issues/42'
+                       labels = @(@{ name = 'feature' }, @{ name = 'priority:medium' }); assignees = @(@{ login = 'sgkens' }) }
+                } else { @{ name = 'valid-label' } }
+            }
+            $r = gx issue create -Title 'Feature Request' -Body 'Details' -Label feature -Assigned sgkens -Priority medium -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.number | Should -Be 42
+            Should -Invoke _GxIssueApi -Exactly -Times 2 -ParameterFilter { $Uri -like 'https://api.github.com/repos/owner/repo/labels/*' }
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Method -eq 'Post' -and $Headers.Authorization -like 'Bearer *' -and $Payload.body -eq 'Details' -and
+                $Payload.assignees -contains 'sgkens' -and $Payload.labels -contains 'priority:medium'
+            }
+        }
+        It 'creates a GitLab issue on a selected remote using an encoded project and numeric assignee' {
+            git remote add origin https://github.com/owner/repo.git
+            git remote add upstream https://gitlab.com/group/sub/repo.git
+            Mock _GxIssueApi {
+                if ($Uri -like '*/users?username=*') { @{ username = 'sgkens'; id = 7 } }
+                else { @{ iid = 12; title = $Payload.title; labels = @('feature'); assignees = @(@{ username = 'sgkens' }) } }
+            }
+            $r = gx issue create -Remote upstream -Title 'A new issue' -Label feature -Assigned sgkens -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.number | Should -Be 12
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Uri -eq 'https://gitlab.com/api/v4/projects/group%2Fsub%2Frepo/issues' -and
+                $Headers.ContainsKey('PRIVATE-TOKEN') -and $Payload.assignee_ids -contains 7 -and $Payload.labels -eq 'feature'
+            }
+        }
+        It 'resolves paged label IDs on <Provider>' -ForEach @(@{ Provider = 'gitea' }, @{ Provider = 'forgejo' }) {
+            git remote add origin git@forge.example:owner/repo.git
+            Write-GxConfig @{ hosts = @{ 'forge.example' = $Provider } }
+            Mock _GxIssueApi {
+                if ($Uri -like '*page=1*') { @{ id = 9; name = 'feature' } }
+                elseif ($Uri -like '*page=2*') { @{ id = 11; name = 'priority:medium' } }
+                else { @{ number = 4; title = $Payload.title; labels = @(@{ name = 'feature' }, @{ name = 'priority:medium' }) } }
+            }
+            $r = gx issue create -Title 'Feature' -Label feature -Priority medium -TokenVar GX_TEST_FORGE_TOKEN -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            $r.Data.issue.Issue.provider | Should -Be $Provider
+            Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
+                $Uri -eq 'https://forge.example/api/v1/repos/owner/repo/issues' -and
+                $Method -eq 'Post' -and $Headers.Authorization -like 'token *' -and
+                $Payload.labels -contains 9 -and $Payload.labels -contains 11
+            }
+        }
+        It 'downloads reusable Markdown and protects existing files' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                @{ number = 42; title = 'Quoted ''title'''; body = "First line`n`nSecond line"; state = 'open'
+                   html_url = 'https://github.com/owner/repo/issues/42'; labels = @(@{ name = 'feature' }, @{ name = 'priority:medium' })
+                   assignees = @(@{ login = 'sgkens' }) }
+            }
+            $r = gx issue pull 42 -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            Get-Content gx-issue-42.md -Raw | Should -Match '(?s)---.*"number": 42.*---\r?\nFirst line'
+            (gx issue pull 42 -Quiet -PassThru).Ok | Should -BeFalse
+            $draft = gx issue create -File gx-issue-42.md -Title 'New title' -Priority high -DryRun -Quiet -PassThru
+            $draft.Ok | Should -BeTrue
+            $draft.Data.issue.Title | Should -Be 'New title'
+            $draft.Data.issue.Labels | Should -Contain 'feature'
+            $draft.Data.issue.Labels | Should -Contain 'priority:high'
+            $draft.Data.issue.Labels | Should -Not -Contain 'priority:medium'
+            $draft.Data.issue.Assigned | Should -Contain 'sgkens'
+            Should -Invoke _GxIssueApi -Exactly -Times 1
         }
     }
 
@@ -1068,34 +1372,57 @@ Describe 'gx' {
             (Row $r 'changes').Level | Should -Be 'warn'
             (Row $r 'changes').Value | Should -Match '1 modified, 1 untracked'
         }
-        It 'colours tracked and new paths with pastel colours and keeps results plain' {
-            New-Linked 'st-pastel' | Out-Null
-            Add-Content readme.md 'modified'
-            Set-Content new.txt 'new'
-            Mock _GxUseColor { $true }
-            $records = @(gx status -Detail Full -PassThru 6>&1)
-            $display = ($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join "`n"
-            $display | Should -Match ([regex]::Escape("$([char]27)[38;5;216m M  readme.md"))
-            $display | Should -Match ([regex]::Escape("$([char]27)[38;5;151m??  new.txt"))
-            $display | Should -Match ([regex]::Escape("$([char]27)[38;5;109m"))
-            $r = $records | Where-Object { $_.PSObject.Properties.Name -contains 'Ok' } | Select-Object -Last 1
-            $r.Data.status.Modified | Should -Be 1
-            $r.Data.status.Untracked | Should -Be 1
-            ($r | ConvertTo-Json -Depth 8).Contains([char]27) | Should -BeFalse
-            ($r.Rows.Value -join ' ') | Should -Match '1 modified, 1 untracked'
-        }
         It 'keeps coloured status values plain under NO_COLOR and in JSON' {
             New-TestRepo 'st-pastel-plain' -Commit | Out-Null
             Add-Content readme.md 'modified'
             Set-Content new.txt 'new'
             $display = gx status -Detail Full 6>&1 | Out-String
             $display.Contains([char]27) | Should -BeFalse
-            $display | Should -Match '\?\?  new.txt'
-            $display | Should -Match ' M  readme.md'
+            $display | Should -Match '\?\?  new\.txt'
+            $display | Should -Match 'M\s+readme\.md'
             $r = gx status -Json | ConvertFrom-Json
             $r.Ok | Should -BeTrue
             $r.Data.status.Modified | Should -Be 1
             $r.Data.status.Untracked | Should -Be 1
+        }
+        It 'separates staged paths and colours each working-tree state using the palette' {
+            New-TestRepo 'st-groups' -Commit | Out-Null
+            foreach ($file in 'staged-delete.txt', 'unstaged-delete.txt', 'both.txt') {
+                Set-Content -LiteralPath $file 'base'
+            }
+            git add -- staged-delete.txt unstaged-delete.txt both.txt
+            git commit -qm 'chore: seed status entries'
+            git rm -- staged-delete.txt | Out-Null
+            Remove-Item -LiteralPath unstaged-delete.txt
+            Add-Content -LiteralPath both.txt 'staged'
+            git add -- both.txt
+            Add-Content -LiteralPath both.txt 'unstaged'
+            Set-Content -LiteralPath intent.txt 'new'
+            git add -N -- intent.txt
+            Set-Content -LiteralPath new.txt 'untracked'
+
+            Mock _GxUseColor { $true }
+            Mock _GxUseTuiPanel { $false }
+            $esc = [char]27
+            try {
+                $output = ((& { gx status } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+                $plain = $script:ClapAnsiPattern.Replace($output, '')
+                $plain | Should -Match '(?m)^\s*Staged\n +M +both\.txt\n +D +staged-delete\.txt\n\n +Unstaged\n'
+                $plain | Should -Match '(?m)^ +D +unstaged-delete\.txt\n\n +Untracked\n +\?\? +new\.txt$'
+                $output | Should -Match "$esc\[38;5;114mD +staged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;203mD +unstaged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;216mM +both\.txt"
+                $output | Should -Match "$esc\[38;5;81mA +intent\.txt"
+                $output | Should -Match "$esc\[38;5;151m\?\? +new\.txt"
+
+                Write-GxConfig @{ palette = @{ staged = 46; deleted = 196; modified = 208; created = 45; untracked = 51 } }
+                $output = ((& { gx status } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+                $output | Should -Match "$esc\[38;5;46mD +staged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;196mD +unstaged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;208mM +both\.txt"
+                $output | Should -Match "$esc\[38;5;45mA +intent\.txt"
+                $output | Should -Match "$esc\[38;5;51m\?\? +new\.txt"
+            } finally { Reset-GxConfig }
         }
         It 'shows ahead and behind' {
             New-Linked 'st-ahead' | Out-Null
@@ -1388,6 +1715,29 @@ Describe 'gx' {
             (git diff --cached --name-only) | Should -Contain 'one.txt'
             ((git status --porcelain) -join "`n") | Should -Match '\?\? two.txt'
         }
+        It 'restores gx add with positional paths, -Add, and literal wildcard characters' {
+            New-TestRepo 'add-restored' -Commit | Out-Null
+            Set-Content -LiteralPath '[a].txt' 'literal'
+            Set-Content -LiteralPath 'a.txt' 'wildcard match'
+            Set-Content -LiteralPath 'two words.txt' 'spaces'
+            $result = gx add '[a].txt' -Add 'two words.txt' -Quiet -PassThru
+            $result.Ok | Should -BeTrue
+            $result.Mode | Should -Be 'Add'
+            $result.Data.add.Paths | Should -Be @('[a].txt', 'two words.txt')
+            @(git diff --cached --name-only) | Should -Be @('[a].txt', 'two words.txt')
+        }
+        It 'restores -Tracked and -AddAll and previews without changing the index' {
+            New-TestRepo 'add-legacy-flags' -Commit | Out-Null
+            Add-Content readme.md 'tracked update'
+            Set-Content selected.txt 'new'
+            (gx add -Tracked -Quiet -PassThru).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -Be @('readme.md')
+            (gx add selected.txt -All -Quiet -PassThru).Ok | Should -BeFalse
+            (gx add -AddAll -DryRun -Quiet -PassThru).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -Be @('readme.md')
+            (gx add -AddAll -Quiet -PassThru).Ok | Should -BeTrue
+            @(git diff --cached --name-only) | Should -Be @('readme.md', 'selected.txt')
+        }
         It 'supports all, tracked-only and intent-to-add staging' {
             New-TestRepo 'st-modes' -Commit | Out-Null
             Add-Content readme.md tracked; Set-Content new.txt new
@@ -1541,9 +1891,25 @@ Describe 'gx' {
             New-Linked 't-new' | Out-Null
             (gx tag v0.1.0 -PassThru -Quiet).Ok | Should -BeTrue
             (git cat-file -t v0.1.0) | Should -Be 'tag'
-            (git tag -l --format='%(contents:subject)' v0.1.0) | Should -Be 'Release v0.1.0'
+            (git tag -l --format='%(contents:subject)' v0.1.0) | Should -Be 'snapshot'
             gx tag v0.2.0 -Message 'the second' -Quiet
             (git tag -l --format='%(contents:subject)' v0.2.0) | Should -Be 'the second'
+        }
+        It 'marks only the SemVer release qualifier as release by default' {
+            New-Linked 't-release-annotation' | Out-Null
+            foreach ($name in 'v1.2.3-release', '1.2.3-release+ci.4') {
+                (gx tag $name -Quiet -PassThru).Ok | Should -BeTrue
+                (git tag -l --format='%(contents:subject)' $name) | Should -Be 'release'
+            }
+            foreach ($name in 'v1.2.3-prerelease', 'v1.2.3-alpha.release', 'v1.2.3-release.1', 'nightly-release') {
+                (gx tag $name -Quiet -PassThru).Ok | Should -BeTrue
+                (git tag -l --format='%(contents:subject)' $name) | Should -Be 'snapshot'
+            }
+        }
+        It 'uses custom annotation text even for release tags and keeps the legacy message option' {
+            New-Linked 't-custom-annotation' | Out-Null
+            (gx tag v2.0.0-release -Annotation 'Release notes for v2' -Message 'legacy text' -Quiet -PassThru).Ok | Should -BeTrue
+            (git tag -l --format='%(contents:subject)' v2.0.0-release) | Should -Be 'Release notes for v2'
         }
         It '-Lightweight makes a lightweight tag' {
             New-Linked 't-lw' | Out-Null
@@ -1559,6 +1925,7 @@ Describe 'gx' {
             git tag -a v1.2.3 -m x; git tag -a v1.0.0 -m old; git tag -a v1.2.3-rc1 -m pre
             (gx tag -Bump $Kind -PassThru -Quiet).Ok | Should -BeTrue
             (git tag -l $Want) | Should -Be $Want
+            (git tag -l --format='%(contents:subject)' $Want) | Should -Be 'snapshot'
         }
         It '-Bump starts a series when there are no tags, and keeps the "v" style' {
             New-Linked 't-first' | Out-Null
@@ -1732,6 +2099,8 @@ Describe 'gx' {
     }
 
     Describe 'log and diff' {
+        AfterEach { Reset-GxConfig }
+
         BeforeEach {
             New-TestRepo ('l-' + [guid]::NewGuid().ToString('N').Substring(0, 6)) -Commit | Out-Null
             Add-Commit 'a.txt' '1' 'feat: alpha thing'
@@ -1743,6 +2112,65 @@ Describe 'gx' {
             $o = gx log -Quiet -NoPager | Out-String
             $o | Should -Match 'alpha thing'
             $o | Should -Match 'Beta thing'
+        }
+        It 'wraps the full commit subject inside the interactive log panel' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $false }
+            $script:GxConfig.Tui.Width = 40
+            $subject = ('long-' * 40) + 'log-line-end'
+            Add-Commit 'long.txt' 'text' $subject
+            $output = @(& { gx log -NoPager -Count 1 } 6>&1)
+            $panel = @($output | ForEach-Object { $_.MessageData.ToString() })
+            $panel[0] | Should -Match '^╭─ gx log\s+▸\s+main ─+╮$'
+            $panel[-1] | Should -Match '^╰─+╯$'
+            foreach ($line in $panel) { $line.Length | Should -Be 40 }
+            ($panel[1..($panel.Count - 2)] | ForEach-Object { $_.Substring(2, 36) }) -join '' |
+                Should -Match ([regex]::Escape($subject))
+        }
+        It 'preserves native Git log colours in an interactive session' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $true }
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $output = @(& { gx log -NoPager -Count 1 } 6>&1)
+            $commitLine = $output | ForEach-Object { $_.MessageData.ToString() } | Where-Object { $_ -match 'Merge side' }
+            $commitLine | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.hash)m"
+            $commitLine | Should -Match '│.*Merge side.*│'
+        }
+        It 'applies the configured subject, author, date, and body colours to an interactive log' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $true }
+            Write-GxConfig @{ palette = @{ subject = 75; author = 81; date = 109; body = 245 } }
+            $esc = [char]27
+            $panel = ((& { gx log -Detail Full -NoPager -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $panel | Should -Match "$esc\[38;5;75mMerge side"
+            $panel | Should -Match "$esc\[38;5;81mTest User"
+            $panel | Should -Match "$esc\[38;5;109m\d"
+            $panel | Should -Match "$esc\[38;5;245m +author"
+        }
+        It 'streams the full log natively when borders are hidden' {
+            Mock _GxUseTuiPanel { $true }
+            $script:GxConfig.Tui.ShowBorder = $false
+            (gx log -NoPager -Count 1 | Out-String) | Should -Match 'Merge side'
+        }
+        It 'renders the log directly when Git disables the log pager' {
+            Mock _GxUseTuiPanel { $true }
+            git config pager.log false
+            $panel = ((& { gx log -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $panel | Should -Match '(?m)^│.*Merge side.*│$'
+        }
+        It 'sends the complete frame through Git paging when enabled' {
+            Mock _GxUseTuiPanel { $true }
+            $panel = gx log -Count 1 | Out-String
+            $panel | Should -Match '(?m)^╭─ gx log'
+            $panel | Should -Match '(?m)^│.*Merge side.*│$'
+            $panel | Should -Match '(?m)^╰─+╯$'
+        }
+        It 'preserves full diff lines on the output stream with panels enabled' {
+            Mock _GxUseTuiPanel { $true }
+            $line = ('diff-' * 40) + 'diff-line-end'
+            Add-Content a.txt $line
+            $output = @(& { gx diff -NoPager } 6>&1)
+            ($output | Where-Object { $_ -is [string] }) -join "`n" | Should -Match ([regex]::Escape("+$line"))
         }
         It '-Grep filters case-insensitively' {
             $o = gx log -Quiet -NoPager -Grep 'beta' | Out-String
@@ -1943,7 +2371,7 @@ Describe 'gx' {
     Describe 'help' {
         It 'shows the prerelease product title' {
             $all = (& { gx help } 6>&1 | Out-String)
-            $all | Should -Match 'Git Executor \(GX\) v0\.0\.0 prerelease'
+            $all | Should -Match "Git Executor \(GX\) v$([regex]::Escape($script:GxVersion)) $([regex]::Escape($script:GxPrerelease))"
         }
         It 'has documentation for every mode the command accepts' {
             $modes = (Get-Command gx).Parameters['Mode'].Attributes.ValidValues | Where-Object { $_ -ne 'Help' }
@@ -1980,6 +2408,8 @@ Describe 'gx' {
                 $o = & $txt { _GxHelp }
                 $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.label)m"
                 $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.mode)m"
+                $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.mode)m☾$([char]27)\[0m"
+                $o | Should -Match "$([char]27)\[3m-Rebase -Merge -Autostash$([char]27)\[23m"
                 $m = & $txt { _GxModeHelp 'commit' }
                 $m | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.ok)m"
             } finally { $script:GxColorOn = $false }
@@ -1991,8 +2421,48 @@ Describe 'gx' {
             $plain = (& { _GxHelp } 6>&1 | Out-String)
             $plain | Should -Match '░░░▌ Everyday ░'
             $plain | Should -Match '░░░▌ Repo Setup ░'
-            $plain | Should -Match '(?m)^\s+params\s+-Rebase -Merge -Autostash'
-            $plain | Should -Match '(?m)^\s+params\s+-Create -Base'
+            $plain | Should -Match '(?m)^\s+☾ -Rebase -Merge -Autostash ☽'
+            $plain | Should -Match '(?m)^\s+☾ -Create -Base -Live -IT ☽'
+            $plain | Should -Match '(?m)^\s+☾ -Patch ☽'
+            $plain | Should -Not -Match '(?m)^\s+params\s+'
+        }
+        It 'joins help group headings to both edges with the <Style> border' -ForEach @(
+            @{ Style = 'Rounded'; Left = '├'; Rule = '─'; Right = '┤' },
+            @{ Style = 'Thin';    Left = '├'; Rule = '─'; Right = '┤' },
+            @{ Style = 'Double';  Left = '╠'; Rule = '═'; Right = '╣' }
+        ) {
+            Mock _GxUseTuiPanel { $true }
+            Write-GxConfig @{ tui = @{ width = 40; borderStyle = $Style } }
+            try {
+                $output = @(& { gx help } 6>&1 | ForEach-Object { $_.MessageData.ToString() })
+                $dividers = @($output | Where-Object { $_.StartsWith($Left) })
+                $dividers.Count | Should -Be ($script:GxGroups.Count + 1)
+                $dividers[0] | Should -Match "^$Left$Rule{2}▌ Everyday ▌$Rule+$Right$"
+                foreach ($line in $dividers) { $line.Length | Should -Be 40 }
+            } finally { Reset-GxConfig }
+        }
+        It 'blends the help divider into the gradient and keeps the label palette' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $true }
+            Write-GxConfig @{ palette = @{ label = 75 }; tui = @{ width = 55; gradient = @{ colorMode = 'TrueColor' } } }
+            try {
+                $output = @(& { gx help } 6>&1 | ForEach-Object { $_.MessageData.ToString() })
+                $divider = $output | Where-Object { $_ -match '▌ Everyday ▌' }
+                $esc = [char]27
+                $divider | Should -Match "^$esc\[38;2;0;150;255m├"
+                $divider | Should -Match "$esc\[38;5;75m▌ Everyday ▌"
+                $divider | Should -Match "$esc\[38;2;255;0;150m─*┤$esc\[0m$"
+                (Get-ClapVisibleLength $divider) | Should -Be 55
+            } finally { Reset-GxConfig }
+        }
+        It 'keeps the unframed help headings when borders are hidden' {
+            Mock _GxUseTuiPanel { $true }
+            Write-GxConfig @{ tui = @{ showBorder = $false } }
+            try {
+                $output = (& { gx help } 6>&1 | Out-String)
+                $output | Should -Match '░░░▌ Everyday ░'
+                $output | Should -Not -Match '[├┤╠╣]'
+            } finally { Reset-GxConfig }
         }
         It 'uses stable plain output when redirected' {
             [Console]::IsOutputRedirected | Should -BeTrue
@@ -2010,9 +2480,133 @@ Describe 'gx' {
             $script:GxGlyph.g.Count | Should -Be 7
             $script:GxGlyph.x.Count | Should -Be 7
         }
+        It 'tokenizes disconnected banner shapes for palette-based colouring' {
+            $tokens = ConvertTo-AsciiTokens -Lines @('##  ##', '##  ##') -Connectivity 4
+            $tokens.Width | Should -Be 6
+            $tokens.Height | Should -Be 2
+            $tokens.Tokens.Count | Should -Be 2
+            @($tokens.Tokens | ForEach-Object CharCount) | Should -Be @(4, 4)
+        }
         It 'works with Get-Help' {
             (Get-Help gx).Synopsis | Should -Match 'personal git QOL'
             (Get-Help gx -Examples).examples.example.Count | Should -BeGreaterThan 3
+        }
+    }
+
+    Describe 'TUI panels' {
+        AfterEach { Reset-GxConfig; $script:GxColorOn = $false }
+
+        It 'wraps a wide character without splitting it and restores colour on continuation lines' {
+            $esc = [char]27
+            $rows = @(_GxWrapPanelLine -Text "${esc}[31mabc界de${esc}[0m" -Width 4)
+            $rows | Should -Be @("${esc}[31mabc${esc}[0m ", "${esc}[31m界de${esc}[0m")
+        }
+
+        It 'renders a fixed-width rounded panel with an inset title and clipped content' {
+            $script:GxConfig.Tui.Width = 40
+            $script:GxConfig.Tui.MaxWidth = 40
+            $lines = @(_GxPanelLines -Title 'gx log  ▸  main' -Content @('alpha', ('x' * 80)))
+            $lines[0] | Should -Match '^╭─ gx log  ▸  main ─+╮$'
+            $lines[-1] | Should -Match '^╰─+╯$'
+            $lines.Count | Should -Be 4
+            foreach ($line in $lines) { (Get-ClapVisibleLength $line) | Should -Be 40 }
+            $lines[2] | Should -Match '…\s+│$'
+        }
+        It 'supports every border style and title alignment' {
+            $script:GxConfig.Tui.Width = 30; $script:GxConfig.Tui.MaxWidth = 30
+            $script:GxConfig.Tui.BorderStyle = 'Double'; $script:GxConfig.Tui.TitleAlign = 'Right'
+            $double = @(_GxPanelLines -Title 'title' -Content @('body'))
+            $double[0] | Should -Match '^╔═+ title ═╗$'
+            $double[-1] | Should -Match '^╚═+╝$'
+            $script:GxConfig.Tui.BorderStyle = 'Thin'; $script:GxConfig.Tui.TitleAlign = 'Center'
+            (@(_GxPanelLines -Title 'title' -Content @('body')))[0] | Should -Match '^┌─+ title ─+┐$'
+        }
+        It 'uses tokenizer-driven truecolor and xterm gradient output without changing visible width' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $script:GxConfig.Tui.Gradient.Mode = 'PerToken'
+            $trueColorLine = @(_GxGradientLines @('AA  BB'))[0]
+            $trueColorLine | Should -Match "$([char]27)\[38;2;0;150;255m"
+            $trueColorLine | Should -Match "$([char]27)\[38;2;255;0;150m"
+            (Get-ClapVisibleLength $trueColorLine) | Should -Be 6
+            $script:GxConfig.Tui.Gradient.ColorMode = 'Xterm256'
+            (@(_GxGradientLines @('AA'))[0]) | Should -Match "$([char]27)\[38;5;"
+        }
+        It 'returns plain content when colour or gradients are disabled' {
+            $script:GxColorOn = $false
+            @(_GxGradientLines @('plain'))[0] | Should -Be 'plain'
+            $script:GxColorOn = $true; $script:GxConfig.Tui.Gradient.Enabled = $false
+            @(_GxGradientLines @('plain'))[0] | Should -Be 'plain'
+        }
+        It 'uses <Steps> horizontal colours and matches both side borders to the corners' -ForEach @(
+            @{ Steps = 2 }, @{ Steps = 4 }, @{ Steps = 6 }
+        ) {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $script:GxConfig.Tui.Gradient.Steps = $Steps
+            $script:GxConfig.Tui.Width = 40
+            $esc = [char]27
+            $lines = @(_GxPanelLines -Title 'gx' -Content @('alpha', 'beta') -Gradient)
+            $colours = @([regex]::Matches($lines[-1], "$esc\[38;2;[\d;]+m").Value | Select-Object -Unique)
+            $colours.Count | Should -Be $Steps
+            foreach ($line in $lines) { (Get-ClapVisibleLength $line) | Should -Be 40 }
+            foreach ($line in $lines[1..2]) {
+                $line | Should -Match "^$esc\[38;2;0;150;255m│$esc\[0m.*$esc\[38;2;255;0;150m│$esc\[0m$"
+            }
+        }
+        It 'shades both side borders vertically between the top and bottom colours' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $script:GxConfig.Tui.Gradient.Mode = 'Vertical'
+            $esc = [char]27
+            $lines = @(_GxPanelLines -Content @('alpha', 'beta') -Gradient)
+            $lines[0] | Should -Match "^$esc\[38;2;0;150;255m╭"
+            $lines[1] | Should -Match "^$esc\[38;2;85;100;220m│.*$esc\[38;2;85;100;220m│"
+            $lines[2] | Should -Match "^$esc\[38;2;170;50;185m│.*$esc\[38;2;170;50;185m│"
+            $lines[3] | Should -Match "^$esc\[38;2;255;0;150m╰"
+        }
+        It 'applies gradients to chrome without replacing content colours' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Width = 40; $script:GxConfig.Tui.MaxWidth = 40
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $esc = [char]27
+            $content = "${esc}[38;5;196msemantic${esc}[0m"
+            $lines = @(_GxPanelLines -Title 'gx status' -Content @($content) -Gradient)
+            $lines[0] | Should -Match "$esc\[38;2;"
+            $lines[1] | Should -Match "$esc\[38;5;196msemantic"
+            $lines[1] | Should -Match "│$esc\[0m $esc\[38;5;196msemantic$esc\[0m +$esc\[38;2;255;0;150m│"
+        }
+        It 'keeps the title and content colours when the frame is hidden' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.ShowBorder = $false
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $esc = [char]27
+            $content = "${esc}[38;5;196msemantic${esc}[0m"
+            $lines = @(_GxPanelLines -Title 'gx status' -Content @($content) -Gradient)
+            $lines.Count | Should -Be 2
+            $lines[0] | Should -Match "$esc\[38;5;\d+mgx status$esc\[0m"
+            $lines[1] | Should -Be " $content"
+            ($lines -join "`n") | Should -Not -Match "[╭╮╰╯│─]|$esc\[38;2;"
+        }
+        It 'wraps an ordinary interactive mode in one command-scoped panel' {
+            Mock _GxUseTuiPanel { $true }
+            New-TestRepo 'tui-status' -Commit | Out-Null
+            $script:GxColorOn = $false
+            $o = ((& { gx status } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $o | Should -Match '(?m)^╭─ gx status\s+▸\s+tui-status ─+╮$'
+            $o | Should -Match '(?m)^│ .*repo.*tui-status.*│$'
+            $o | Should -Match '(?m)^╰─+╯$'
+        }
+        It 'flushes and resumes the current panel around native interactive Git output' {
+            $script:GxColorOn = $false
+            _GxBeginPanel 'gx stage'
+            _GxEmit 'before native'
+            $output = @(& { _GxGitLive @('--version') } 6>&1)
+            ($output | ForEach-Object { $_.ToString() }) -join "`n" | Should -Match 'gx stage'
+            $script:GxPanelTitle | Should -Be 'gx stage'
+            ($null -ne $script:GxPanelBuffer) | Should -BeTrue
+            $script:GxPanelBuffer.Count | Should -Be 0
+            $script:GxPanelBuffer = $null
         }
     }
 
@@ -2118,6 +2712,12 @@ Describe 'gx' {
             $c = TabExpansion2 -inputScript 'gx sw' -cursorColumn 5
             ($c.CompletionMatches | ForEach-Object CompletionText) | Should -Contain 'Switch'
         }
+        It 'completes paths with standalone add' {
+            New-TestRepo 'add-completion-tab' -Commit | Out-Null
+            Set-Content selected.txt 'new'
+            (TabExpansion2 -InputScript 'gx add sele' -CursorColumn 11).CompletionMatches.CompletionText |
+                Should -Contain 'selected.txt'
+        }
         It 'completes script parameters and ValidateSet values without loading gx first' {
             $output = & $script:Pwsh -NoLogo -NoProfile -Command @"
 Set-Location '$((Split-Path $script:GxFile -Parent) -replace "'", "''")'
@@ -2166,6 +2766,23 @@ Complete-Line './gx.ps1 setup -TokenStorage '
                 $matches = (TabExpansion2 -InputScript $line -CursorColumn $line.Length).CompletionMatches.CompletionText
                 $matches | Should -Contain 'gitlab.com'
             }
+        }
+        It 'completes the reported command when gx resolves only to the native launcher' -Skip:$IsWindows {
+            $root = (Split-Path $script:GxFile -Parent) -replace "'", "''"
+            $output = & $script:Pwsh -NoLogo -NoProfile -Command @"
+Set-Location '$root'
+. ./gx.ps1
+Remove-Item Function:gx
+`$null = Get-Command ./gx -CommandType Application -ErrorAction Stop
+`$env:PATH = "`$PWD`$([IO.Path]::PathSeparator)`$env:PATH"
+foreach (`$prefix in "gx", "./gx", "& './gx'") {
+    `$line = "`$prefix commit the commit message -type chore -scope -ad"
+    (TabExpansion2 -InputScript `$line -CursorColumn `$line.Length).CompletionMatches.CompletionText -join ','
+}
+"@
+            $LASTEXITCODE | Should -Be 0
+            @($output).Count | Should -Be 3
+            foreach ($line in $output) { $line -split ',' | Should -Contain '-Add' }
         }
     }
 
@@ -2267,6 +2884,7 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             $data = Test-ModuleManifest $manifest
 
             $data.Version.ToString() | Should -Be $script:GxVersion
+            $data.PrivateData.PSData.Prerelease | Should -Be $script:GxPrerelease
             $data.ExportedFunctions.Keys | Should -Contain 'gx'
         }
         It 'imports gx without exporting private helper functions' {

@@ -25,6 +25,26 @@ All notable changes to `gx` are recorded in this file.
 - A masked command writer enabled by PowerShell's `-Debug` common parameter, showing Git commands before their output and recording them in `Data.debug` without changing normal logs or command tracing.
 - Safe standalone `gx rebase [base]` workflows with default-branch resolution, autostash, interactive todo editing, ref updates, dry-run previews, structured output, and guided continue/skip/abort conflict recovery.
 - First-class `gx stage` and `gx unstage` workflows with literal path handling, tracked/all/intent-to-add modes, interactive patch selection, unborn-branch safety, dry-run previews, and structured index summaries.
+- Manifest-derived help version and prerelease metadata, token-aware banner coloring, and italic moon-delimited option hints.
+- Rounded, titled panels across every interactive GX mode, with native Git log and diff output, ANSI-aware clipping of panel text, chrome-only tokenizer gradients, xterm-256 fallback, and validated `tui` JSON settings.
+- Gradient colours on all four panel edges, with two to six configurable colour steps and a setting to hide the frame.
+- `gx gitconfig` reads, updates, and exports local and global Git settings.
+- `gx issue` creates issues and downloads reusable Markdown on GitHub, GitLab, Gitea, and Forgejo.
+
+### Fixed
+
+- `gx config reload` rereads the file and recognises existing log and status palette settings, including configurations using the `pallete` spelling.
+- Interactive `gx log` wraps full lines inside the frame and honours Git's pager settings.
+- Native launcher tab completion uses the PowerShell script's parameter metadata without resolving `gx` again.
+- `gx setup -Force` honours an explicitly chosen provider and replaces old fetch and push overrides when changing repositories.
+- Setup establishes tracking for an untracked current branch, including before its first commit.
+- Restored `gx add` with literal paths, the legacy staging switches, and file completion.
+
+### Changed
+
+- `gx status` groups staged, unstaged, untracked, and conflicted paths, with configurable colours for file states and config labels.
+- Interactive help joins its section headings to the panel border with matching divider glyphs and colours.
+- Annotated tags default to `snapshot` or `release` based on the SemVer qualifier and accept custom text via `-Annotation`.
 
 ## 0.1.0
 
