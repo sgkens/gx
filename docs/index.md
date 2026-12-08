@@ -21,13 +21,13 @@ hero:
 
 features:
   - title: Everyday Git, Streamlined
-    details: gx status, commit, push, sync, rebase, branch, and switch wrap routine Git workflows in readable, colour-coded panels.
+    details: '<a href="/commands/everyday/status"><code>gx status</code></a>, <a href="/commands/everyday/commit"><code>commit</code></a>, <a href="/commands/everyday/push"><code>push</code></a>, <a href="/commands/everyday/sync"><code>sync</code></a>, <a href="/commands/everyday/rebase"><code>rebase</code></a>, <a href="/commands/everyday/branch"><code>branch</code></a>, and <a href="/commands/everyday/switch"><code>switch</code></a> wrap routine Git workflows in readable, colour-coded panels.'
   - title: Secrets & Size Guard
-    details: Every gx commit scans staged changes for .env files, private keys, oversized blobs, and configured token values before committing.
+    details: 'Every <a href="/commands/everyday/commit"><code>gx commit</code></a> scans staged changes via <a href="/configuration#secrets-size-guard-guard"><code>guard</code></a> (<code>.env</code> files, keys, <a href="/configuration#secrets-size-guard-guard"><code>maxFileMB</code></a>, and token patterns); override once with <a href="/workflows#secrets-file-size-guard"><code>-NoGuard</code></a>.'
   - title: Hosted Issues & MRs
-    details: Manage issues (list, open, create, pull, push) and Merge/Pull Requests (gx mr) across GitHub, GitLab, Gitea, and Forgejo.
+    details: 'Manage <a href="/commands/everyday/issue"><code>gx issue</code></a> (<code>list</code>, <code>open</code>, <code>create</code>, <code>pull</code>, <code>push</code>) and <a href="/commands/everyday/mr"><code>gx mr</code></a> across <a href="/configuration#providers-self-hosted-hosts"><code>providers</code></a> and <a href="/configuration#providers-self-hosted-hosts"><code>hosts</code></a> for GitHub, GitLab, Gitea, and Forgejo.'
   - title: TUI Panels & Gradients
-    details: Configurable rounded, thin, or double borders with truecolor or xterm-256 chrome gradients, and clean fallback for NO_COLOR and -Json.
+    details: 'Configurable <a href="/configuration#tui-panels-chrome-gradients-tui"><code>tui</code></a> borders and <a href="/configuration#tui-panels-chrome-gradients-tui"><code>gradient</code></a> chrome with <a href="/configuration#palette-menu-styling-palette"><code>palette</code></a> styling, plus clean fallback for <a href="/workflows#environment-variables"><code>NO_COLOR</code></a>, <a href="/workflows#scripting-contracts-passthru-json-commandtrace"><code>-Json</code></a>, and <a href="/workflows#scripting-contracts-passthru-json-commandtrace"><code>-PassThru</code></a>.'
 ---
 
 ::: info Source of Truth
