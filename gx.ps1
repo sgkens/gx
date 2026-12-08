@@ -6667,7 +6667,7 @@ $script:GxDocs = @{
             @('-NoGuard', 'skip the secrets and size guard for this commit'))
         Examples = @('gx commit fix the parser bug -Add src/parser.ps1', 'gx commit add cache -Type feat -Scope api -Body "TTL is 5m" -Add src/cache.ps1,tests/cache.Tests.ps1 -Push', 'gx commit -Amend -Message "better wording"')
         Notes    = @('The guard blocks .env files, keys, credentials files, files over 5 MB and token patterns, plus the literal value of your own token variables. It never prints what it matched.',
-                     'Quote a message that contains # ; | & > < $ or a word that starts with - : PowerShell would otherwise cut it off.') }
+                     'Quotes are mostly not needed (e.g. gx commit fix the parser bug); only quote a message that contains # ; | & > < $ or a word starting with -.') }
     push = @{ Group = 'everyday'; Order = 4
         Summary  = 'push with a commit preview; sets the upstream on a new branch'
         Usage    = @('gx push [-Remote r] [-Tags] [-Mr] [-CiSkip] [-Open] [-Force]', 'gx push -TagsOnly [-Force] [-Remote r] [-DryRun]')

@@ -25,7 +25,7 @@ gx -Help
 
 ```powershell [Direct script]
 ./gx.ps1 status
-./gx.ps1 commit "feat(cli): add parser" -AddAll
+./gx.ps1 commit feat: add parser -AddAll
 ```
 
 ```bash [Shell wrapper]
@@ -33,6 +33,10 @@ gx -Help
 ./gx issue list
 ```
 
+:::
+
+::: info Unquoted commit messages
+Quotes are mostly not needed for `gx commit` (e.g. `gx commit fix the parser bug -AddAll`). Only quote a message when it contains PowerShell special characters (`# ; | & > < $`) or a word starting with `-`.
 :::
 
 ## Common flags everywhere
