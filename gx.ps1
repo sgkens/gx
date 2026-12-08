@@ -256,7 +256,7 @@ function _GxDefaultConfig {
     }
     Providers = @{
         gitlab  = @{ Server = 'gitlab.com'; TokenVar = 'GITLAB_API_KEY'; TokenVarConfigured = $false }
-        github  = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY_FGAT_SGKENS'; TokenVarConfigured = $false }
+        github  = @{ Server = 'github.com'; TokenVar = 'GITHUB_API_KEY'; TokenVarConfigured = $false }
         gitea   = @{ Server = $null; TokenVar = 'GITEA_API_KEY'; TokenVarConfigured = $false }
         forgejo = @{ Server = $null; TokenVar = 'FORGEJO_API_KEY'; TokenVarConfigured = $false }
         custom  = @{ Server = $null; TokenVar = $null; TokenVarConfigured = $false }
@@ -2591,12 +2591,23 @@ function _GxSetHelper {
     $key = "credential.https://$Server.helper"
     $existing = _GxGit @('config', '--local', '--get-all', $key)
     if ($Storage -eq 'Env') {
-        $g1 = _GxGit @('config', '--local', '--add', $key, '') -Mutating     # empty entry resets inherited helpers (e.g. GCM)
-        $g2 = _GxGit @('config', '--local', '--add', $key, (_GxHelperCmd $User $TokenVar)) -Mutating
-        if (-not ($g1.Ok -and $g2.Ok)) { _GxRow 'fail' 'helper' ($g1.Text + $g2.Text); return $false }
+        $command = _GxHelperCmd $User $TokenVar
+        if ($existing.Lines.Count -ne 2 -or $existing.Lines[0] -ne '' -or $existing.Lines[1] -cne $command) {
+            if ($existing.Ok) {
+                $removed = _GxGit @('config', '--local', '--unset-all', $key) -Mutating
+                if (-not $removed.Ok -and $removed.Code -ne 5) { _GxRow 'fail' 'helper' $removed.Text; return $false }
+            }
+            $g1 = _GxGit @('config', '--local', '--add', $key, '') -Mutating     # empty entry resets inherited helpers (e.g. GCM)
+            $g2 = _GxGit @('config', '--local', '--add', $key, $command) -Mutating
+            if (-not ($g1.Ok -and $g2.Ok)) { _GxRow 'fail' 'helper' ($g1.Text + $g2.Text); return $false }
+        }
         _GxRow 'ok' 'helper' ('env: $env:' + $TokenVar + '  (user ' + $User + ', host ' + $Server + ')')
-    } elseif ($Storage -eq 'Manager') {
-        _GxRow 'ok' 'helper' 'local helper removed - global credential manager applies'
+    } else {
+        if ($existing.Ok) {
+            $removed = _GxGit @('config', '--local', '--unset-all', $key) -Mutating
+            if (-not $removed.Ok -and $removed.Code -ne 5) { _GxRow 'fail' 'helper' $removed.Text; return $false }
+        }
+        if ($Storage -eq 'Manager') { _GxRow 'ok' 'helper' 'local helper removed - global credential manager applies' }
     }
     return $true
 }
@@ -2714,7 +2725,20 @@ function _GxSetup {
     $cur = _GxGit @('config', '--local', '--get-all', "remote.$remote.pushurl")
     if ($o.PushUrl) {
         if (-not (_GxReplacePushUrls $remote @($o.PushUrl))) { return }
+        $pushTarget = _GxParseUrl $o.PushUrl
+        if ($o.TokenStorage -eq 'Env' -and $pushTarget.Scheme -eq 'https' -and $pushTarget.Server -ne $server) {
+            $pushProvider = _GxInferType $pushTarget.Server 'custom'
+            $pushToken = $script:GxConfig.Providers[$pushProvider].TokenVar
+            $pushHelper = _GxGit @('config', '--get-all', "credential.https://$($pushTarget.Server).helper")
+            if (-not $pushHelper.Ok -and $pushToken -and [Environment]::GetEnvironmentVariable($pushToken)) {
+                if (-not (_GxSetHelper $pushTarget.Server $user $pushToken 'Env')) { return }
+            }
+        }
         _GxRow 'ok' 'push url' $o.PushUrl
+    } elseif ($resetRoutes) {
+        $g = _GxGit @('config', '--local', '--unset-all', "remote.$remote.pushurl") -Mutating
+        if (-not $g.Ok -and $g.Code -ne 5) { _GxRow 'fail' 'push url' $g.Text; return }
+        _GxRow 'ok' 'push url' '(same as fetch)'
     } elseif (-not $cur.Ok) {
         _GxRow 'info' 'push url' '(same as fetch)'
     } elseif ($o.TokenStorage -eq 'Url') {
@@ -4842,8 +4866,8 @@ function _GxLog {
     $heading = "%C($hash)%h%C(reset)%C(auto)%d%C(reset) %C($subject)%s%C(reset)"
     if ($o.Detail -eq 'Full') {
         $fmt = $heading +
-               "%n%C($dim)    author    %C($author)%aN%C($dim) <%aE>  %C($date)%ai%C($dim) (%ar)%C(reset)" +
-               "%n%C($dim)    committer %C($author)%cN%C($dim) <%cE>  %C($date)%ci%C($dim)  sig:%G?%C(reset)" +
+               "%n%C($body)    author    %C($author)%aN%C($body) <%aE>  %C($date)%ai%C($body) (%ar)%C(reset)" +
+               "%n%C($body)    committer %C($author)%cN%C($body) <%cE>  %C($date)%ci%C($body)  sig:%G?%C(reset)" +
                "%n%C($body)%w(0,4,4)%b%w(0,0,0)%C(reset)"
     } else {
         $fmt = $heading + " %C($date)%ar%C(reset) %C($author)%aN%C(reset)"
@@ -4964,11 +4988,20 @@ function _GxConfigPath {
     return (Join-Path $HOME '.gx.json')
 }
 
+function _GxConfigStamp {
+    $path = _GxConfigPath
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        return "$path|$([System.IO.File]::GetLastWriteTimeUtc($path).Ticks)"
+    }
+    return "$path|missing"
+}
+
 function _GxLoadConfig {
     $script:GxConfig = _GxDefaultConfig
     $c = $script:GxConfig
     $path = _GxConfigPath
     $script:GxConfigPath  = $path
+    $script:GxConfigStamp = _GxConfigStamp
     $script:GxConfigState = @{ Loaded = $false; Error = $null; Unknown = @(); Notes = @() }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
     $st = $script:GxConfigState
@@ -5075,13 +5108,14 @@ function _GxLoadConfig {
         }
         if ($j.commitTypes)    { $c.CommitTypes = @($j.commitTypes | ForEach-Object { "$_" }) }
         if ($j.commitTypesAdd) { $c.CommitTypes = @(@($c.CommitTypes) + @($j.commitTypesAdd | ForEach-Object { "$_" }) | Select-Object -Unique) }
-        if ($j.palette -is [hashtable]) {
-            foreach ($k in $j.palette.Keys) {
+        $palette = if ($j.Keys -contains 'palette') { $j.palette } else { $j.pallete }
+        if ($palette -is [hashtable]) {
+            foreach ($k in $palette.Keys) {
                 if ($k -eq 'menu') {
-                    if ($j.palette[$k] -isnot [hashtable]) { $st.Notes += 'palette.menu must be an object'; continue }
-                    foreach ($role in $j.palette.menu.Keys) {
+                    if ($palette[$k] -isnot [hashtable]) { $st.Notes += 'palette.menu must be an object'; continue }
+                    foreach ($role in $palette.menu.Keys) {
                         if (-not $c.Palette.Menu.ContainsKey($role)) { $st.Notes += "palette.menu.$role is not a known style role"; continue }
-                        $value = $j.palette.menu[$role]
+                        $value = $palette.menu[$role]
                         $properties = if ($value -is [hashtable]) { $value } else { @{ color = $value } }
                         foreach ($property in $properties.Keys) {
                             $setting = $properties[$property]
@@ -5099,7 +5133,14 @@ function _GxLoadConfig {
                             }
                         }
                     }
-                } elseif ($c.Palette.ContainsKey($k)) { $c.Palette[$k] = [int]$j.palette[$k] }
+                } elseif ($c.Palette.ContainsKey($k)) {
+                    if ($null -eq $palette[$k]) { continue }
+                    $colour = 0
+                    if ([int]::TryParse("$($palette[$k])", [ref]$colour)) {
+                        if ($colour -ge 0 -and $colour -le 255) { $c.Palette[$k] = $colour }
+                        else { $st.Notes += "palette.$k must be an integer from 0 to 255" }
+                    } else { throw "palette.$k must be an integer" }
+                }
                 else { $st.Notes += "palette.$k is not a known colour slot" }
             }
         }
@@ -6285,14 +6326,6 @@ $script:GxDocs = @{
         Options  = @(@('-Autostash', 'stash tracked changes around the rebase and restore them afterwards'), @('-Interactive', 'open Git''s native interactive rebase todo editor (terminal only)'), @('-UpdateRefs', 'move other local refs that point into the rewritten commits'), @('-Continue / -Skip / -Abort', 'continue after resolving, omit the current commit, or restore the original branch'))
         Examples = @('gx rebase', 'gx rebase origin/main -Autostash', 'gx rebase -Interactive main', 'gx rebase -Continue')
         Notes    = @('Without a base, gx uses the repository default branch. Conflicts list their files and the exact recovery commands.', 'For scripted -Continue, explicitly set GIT_EDITOR to a non-interactive editor command.') }
-    add = @{ Group = 'everyday'; Order = 8.5
-        Summary = 'add selected files or changes to the index'
-        Usage = @('gx add <paths...>', 'gx add -Add path[,path...]', 'gx add -All | -AddAll | -Tracked')
-        Options = @(@('-Add paths', 'supply literal paths as a list'), @('-All / -AddAll', 'add all tracked and untracked changes'),
-                    @('-Tracked', 'add modifications and deletions of tracked files'),
-                    @('-Patch / -Intent', 'select hunks or mark new paths for diff review'))
-        Examples = @('gx add src/app.ps1', 'gx add -Add @("one.txt", "two words.txt")', 'gx add -All')
-        Notes = @('Use -DryRun to preview the staging command. Paths are treated literally.') }
     stage = @{ Group = 'everyday'; Order = 9
         Summary  = 'stage selected changes, tracked changes, everything, or intent-to-add paths'
         Usage    = @('gx stage <paths...>', 'gx stage -All | -Tracked | -Patch', 'gx stage <paths...> -Intent')
@@ -6848,7 +6881,7 @@ function gx {
         [string[]]$PatchTypes
     )
 
-    _GxLoadConfig
+    if ($Mode -notin 'Config', 'Log', 'Diff' -and $script:GxConfigStamp -ne (_GxConfigStamp)) { _GxLoadConfig }
     if (-not $PSBoundParameters.ContainsKey('OriginType')) { $OriginType = $script:GxConfig.OriginType }
 
     $script:GxDry      = [bool]$DryRun
@@ -6876,7 +6909,7 @@ function gx {
     $script:GxJqPath = $(if ($Json) { _GxFindJq } else { $null })
     $words = @($Target | Where-Object { $_ })
     $first = if ($words.Count) { $words[0] } else { $null }
-    if ($Mode -eq 'Config' -and $first -eq 'reload' -and -not $Help -and -not $Create) { _GxLoadConfig }
+    if ($Mode -eq 'Config' -and ($Reload -or $first -eq 'reload') -and -not $Help -and -not $Create) { _GxLoadConfig }
     $names = @($script:GxConfig.Providers.Values | ForEach-Object { $_.TokenVar }) + @($TokenVar)
     foreach ($n in $names) {
         if ($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $script:GxSecrets += $v } }
@@ -6939,7 +6972,6 @@ function gx {
             if ($runAction) {
             switch ($Mode) {
                 'Status' { _GxStatus @{ Detail = $Detail } }
-                'Add' { _GxAdd @{ Paths = @($words) + @($Add); All = [bool]($All -or $AddAll); Tracked = [bool]$Tracked } }
                 'Setup'  { _GxSetup $setupOpts }
                 'Init' {
                     $setupOpts.Message = $Message; $setupOpts.Body = $Body; $setupOpts.CommitType = $Type; $setupOpts.Scope = $Scope

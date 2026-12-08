@@ -345,7 +345,7 @@ Describe 'gx' {
             Write-GxConfig @{ palette = @{ staged = 0; created = 255; modified = -1; deleted = 256 } }
             $script:GxConfig.Palette.staged | Should -Be 0
             $script:GxConfig.Palette.created | Should -Be 255
-            $script:GxConfig.Palette.modified | Should -Be 214
+            $script:GxConfig.Palette.modified | Should -Be (_GxDefaultConfig).Palette.modified
             $script:GxConfig.Palette.deleted | Should -Be 203
             $script:GxConfigState.Notes | Should -Contain 'palette.modified must be an integer from 0 to 255'
             $script:GxConfigState.Notes | Should -Contain 'palette.deleted must be an integer from 0 to 255'
@@ -2422,7 +2422,7 @@ Describe 'gx' {
             $plain | Should -Match '░░░▌ Everyday ░'
             $plain | Should -Match '░░░▌ Repo Setup ░'
             $plain | Should -Match '(?m)^\s+☾ -Rebase -Merge -Autostash ☽'
-            $plain | Should -Match '(?m)^\s+☾ -Create -Base ☽'
+            $plain | Should -Match '(?m)^\s+☾ -Create -Base -Live -IT ☽'
             $plain | Should -Match '(?m)^\s+☾ -Patch ☽'
             $plain | Should -Not -Match '(?m)^\s+params\s+'
         }
@@ -2713,7 +2713,7 @@ Describe 'gx' {
             ($c.CompletionMatches | ForEach-Object CompletionText) | Should -Contain 'Switch'
         }
         It 'completes paths with standalone add' {
-            New-TestRepo 'add-completion' -Commit | Out-Null
+            New-TestRepo 'add-completion-tab' -Commit | Out-Null
             Set-Content selected.txt 'new'
             (TabExpansion2 -InputScript 'gx add sele' -CursorColumn 11).CompletionMatches.CompletionText |
                 Should -Contain 'selected.txt'
