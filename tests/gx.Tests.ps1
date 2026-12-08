@@ -2598,6 +2598,15 @@ Updated body content
             $plain | Should -Not -Match "$([char]27)\["
             $plain | Should -Match 'with moved-line colouring'
         }
+        It 'renders a particular section when passed to gx help' {
+            $sec = (& { gx help everyday } 6>&1 | Out-String)
+            $sec | Should -Match 'Everyday'
+            $sec | Should -Match '(?m)^\s+commit\s'
+            $sec | Should -Not -Match 'Repo Setup'
+            $all = (& { gx help everywhere } 6>&1 | Out-String)
+            $all | Should -Match 'Everywhere'
+            $all | Should -Match '-DryRun'
+        }
         It 'draws the logo from the shared pixel grid (4 rows, half blocks)' {
             $script:GxColorOn = $false
             $b = @(_GxBanner)

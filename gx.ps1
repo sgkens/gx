@@ -7016,8 +7016,38 @@ function _GxModeHelp {
     param([string]$Name)
     $p = $script:GxConfig.Palette
     $key = "$Name".ToLower()
+    $sectionGroup = switch ($key) {
+        'everyday'   { @('everyday', 'everyday') }
+        'repo'       { @('repo', 'repo setup') }
+        'reposetup'  { @('repo', 'repo setup') }
+        'diagnose'   { @('diagnose', 'diagnose') }
+        'everywhere' { @('everywhere', 'everywhere') }
+        default      { $null }
+    }
+    if ($sectionGroup) {
+        if ($null -ne $script:GxPanelBuffer) { $script:GxPanelTitle = "gx help  ▸  $($sectionGroup[1])" }
+        _GxEmit ''
+        _GxEmitHelpGroup $sectionGroup[1]
+        if ($sectionGroup[0] -eq 'everywhere') {
+            foreach ($o in $script:GxCommon) { _GxEmit (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
+        } else {
+            $terminalWidth = _GxTerminalWidth
+            $modes = @($script:GxDocs.Keys | Where-Object { $script:GxDocs[$_].Group -eq $sectionGroup[0] } | Sort-Object { $script:GxDocs[$_].Order })
+            foreach ($m in $modes) {
+                $summary = _GxClipText $script:GxDocs[$m].Summary ([Math]::Max(12, $terminalWidth - 13))
+                _GxEmit (Clap -Strings '  ', (_GxC $p.mode $m), $summary -Width 0, 8, 0 -Separator ' ')
+                $hint = _GxModeOptionHint $script:GxDocs[$m] ([Math]::Max(12, $terminalWidth - 13))
+                if ($hint) {
+                    $hintDisplay = (_GxC $p.mode '☾') + ' ' + (_GxC $p.dim (_GxItalic $hint)) + ' ' + (_GxC $p.mode '☽')
+                    _GxEmit ('             ' + $hintDisplay)
+                }
+            }
+        }
+        _GxEmit ''
+        return
+    }
     if (-not $script:GxDocs.ContainsKey($key)) {
-        _GxRow 'fail' 'help' "no such mode: $Name  (modes: $((@($script:GxDocs.Keys) | Sort-Object) -join ', '))"
+        _GxRow 'fail' 'help' "no such mode or section: $Name  (modes: $((@($script:GxDocs.Keys) | Sort-Object) -join ', '); sections: everyday, repo, diagnose, everywhere)"
         return
     }
     $d = $script:GxDocs[$key]
