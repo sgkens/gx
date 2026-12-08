@@ -3708,7 +3708,11 @@ function _GxPullCore {
     else               { $a += '--ff-only' }
     if ($o.Autostash)  { $a += '--autostash' }
     $r = _GxGit $a -Mutating
-    if ($r.Text -match '(?i)autostash resulted in conflicts') {
+    $autostashConflict = $r.Text -match '(?i)autostash resulted in conflicts'
+    if (-not $autostashConflict -and $o.Autostash -and -not (_GxRepoState) -and (@(_GxRebaseConflicts).Count -gt 0)) {
+        $autostashConflict = $true
+    }
+    if ($autostashConflict) {
         if ($r.Ok) {
             _GxRow 'ok' 'pull' $(if ($r.Text -match 'Already up to date') { 'already up to date' } else { 'updated' })
         }
