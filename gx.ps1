@@ -4710,9 +4710,9 @@ Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterN
     }
 }
 
-# An extensionless ./gx launcher is a native command to PowerShell, so it cannot
-# expose a param block. Re-run completion against the loaded gx function and
-# return the same results used by the module and gx.ps1 paths.
+# The extensionless launcher is native. Use the PowerShell script's own parameter
+# metadata so completion works even when the bare name resolves to the launcher.
+$script:GxCompletionScriptPath = $PSCommandPath
 Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
@@ -4721,12 +4721,15 @@ Register-ArgumentCompleter -Native -CommandName gx -ScriptBlock {
     $commandLength = $commandElement.EndOffset - $commandElement.StartOffset
     $relativeStart = $commandElement.StartOffset - $commandAst.Extent.StartOffset
     $relativeCursor = $cursorPosition - $commandAst.Extent.StartOffset
+    if ($relativeCursor -lt ($relativeStart + $commandLength)) { return }
     $trailingSpaceCount = [Math]::Max(0, $relativeCursor - $commandText.Length)
     if ($trailingSpaceCount) { $commandText += ' ' * $trailingSpaceCount }
 
-    $functionText = $commandText.Remove($relativeStart, $commandLength).Insert($relativeStart, 'gx')
-    $functionCursor = $relativeCursor + 2 - $commandLength
-    [System.Management.Automation.CommandCompletion]::CompleteInput($functionText, $functionCursor, $null).CompletionMatches
+    $scriptCommand = "'" + $script:GxCompletionScriptPath.Replace("'", "''") + "'"
+    if ($commandAst.InvocationOperator -eq 'Unknown') { $scriptCommand = '& ' + $scriptCommand }
+    $scriptText = $commandText.Remove($relativeStart, $commandLength).Insert($relativeStart, $scriptCommand)
+    $scriptCursor = $relativeCursor + $scriptCommand.Length - $commandLength
+    [System.Management.Automation.CommandCompletion]::CompleteInput($scriptText, $scriptCursor, $null).CompletionMatches
 }
 #endregion
 

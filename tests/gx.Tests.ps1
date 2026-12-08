@@ -2500,6 +2500,23 @@ Complete-Line './gx.ps1 setup -TokenStorage '
                 $matches | Should -Contain 'gitlab.com'
             }
         }
+        It 'completes the reported command when gx resolves only to the native launcher' -Skip:$IsWindows {
+            $root = (Split-Path $script:GxFile -Parent) -replace "'", "''"
+            $output = & $script:Pwsh -NoLogo -NoProfile -Command @"
+Set-Location '$root'
+. ./gx.ps1
+Remove-Item Function:gx
+`$null = Get-Command ./gx -CommandType Application -ErrorAction Stop
+`$env:PATH = "`$PWD`$([IO.Path]::PathSeparator)`$env:PATH"
+foreach (`$prefix in "gx", "./gx", "& './gx'") {
+    `$line = "`$prefix commit the commit message -type chore -scope -ad"
+    (TabExpansion2 -InputScript `$line -CursorColumn `$line.Length).CompletionMatches.CompletionText -join ','
+}
+"@
+            $LASTEXITCODE | Should -Be 0
+            @($output).Count | Should -Be 3
+            foreach ($line in $output) { $line -split ',' | Should -Contain '-Add' }
+        }
     }
 
     Describe 'running the file directly' {

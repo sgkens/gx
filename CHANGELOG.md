@@ -33,6 +33,7 @@ All notable changes to `gx` are recorded in this file.
 
 - `gx config reload` rereads the file and recognises existing log and status palette settings, including configurations using the `pallete` spelling.
 - Interactive `gx log` wraps full lines inside the frame and honours Git's pager settings.
+- Native launcher tab completion uses the PowerShell script's parameter metadata without resolving `gx` again.
 
 ### Changed
 
