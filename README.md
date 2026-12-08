@@ -91,7 +91,7 @@
   ▄▀▀▀█ ▀▄ ▄▀     Git Executor (GX) v0.2.0 prerelease
   █   █  ▄▀▄  ▄▄  personal git QOL
    ▀▀▀█ ▀   ▀ ▀▀  Git workflows and issues | PowerShell 7.3+
-   ▀▀▀            config: /home/sgkens/.gx.json  (none)
+   ▀▀▀            config: /home/sgkens/.gx.json
 
  usage   gx [mode] [words...] [options]     gx <mode> -Help  |  gx help <mode>
          quote a message that contains  # ; | & > < $  or a word starting with -   (PowerShell would eat it)
@@ -99,34 +99,40 @@
  ░░░▌ Everyday ░
    status   branch, ahead/behind, changes, stash, in-progress state, remotes and auth
              ☾ -Detail ☽
+   add      stage files without making a commit
+             ☾ -Add -All -AddAll -Tracked ☽
    commit   git commit -m with a conventional prefix, a staged summary and a secrets guard
-             ☾ -Type -Scope -Body -Add -AddAll -Tracked -Amend -Push -Force -NoVerify -Signoff -NoGuard ☽
+             ☾ -Type -Scope -Body -Add -AddAll -Tracked -Amend -Push -Force -NoVerify -Signoff -Live -IT -NoGuard ☽
    push     push with a commit preview; sets the upstream on a new branch
-             ☾ -Mr -CiSkip -Open -Tags -Force -Remote ☽
+             ☾ -Mr -CiSkip -Open -Tags -TagsOnly -Force -Remote ☽
    pull     fast-forward only by default; says what to do when the branches diverged
              ☾ -Rebase -Merge -Autostash ☽
    sync     fetch --prune, fast-forward if that is safe, report where you stand
              ☾ -All -Push -Rebase -Merge ☽
-   branch   list branches with tracking state; clean up merged or gone ones
-             ☾ -All -Clean -Delete -Force ☽
    switch   pick or switch branches, tracking a remote branch or creating a new one
-             ☾ -Create -Base ☽
+             ☾ -Create -Base -Live -IT ☽
+   branch   list branches with tracking state; clean up merged or gone ones
+             ☾ -All -Clean -Delete -Force -Live -IT ☽
    rebase   replay the current branch safely onto a base, with guided conflict recovery
              ☾ -Autostash -Interactive -UpdateRefs -Continue -Skip -Abort ☽
    stage    stage selected changes, tracked changes, everything, or intent-to-add paths
              ☾ -All -Tracked -Patch -Intent ☽
    unstage  remove paths or selected hunks from the index while preserving worktree content
              ☾ -Patch ☽
+   tag      list tags and unreleased commits, create annotated tags, bump semver
+             ☾ -Bump -Annotation -Message -Lightweight -Base -Push -SyncManifest -Force -Count ☽
    undo     soft-undo the last commit(s): changes stay staged
              ☾ -Count -Force ☽
-   tag      list tags and unreleased commits, create annotated tags, bump semver
-             ☾ -Bump -Annotation -Message -Lightweight -Base -Push -Force -Count ☽
    log      graph log in the same palette; Compact or Full metadata
-             ☾ -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager ☽
+             ☾ -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager -Live -IT ☽
    diff     working tree, staged, branch-vs-main or ref-vs-ref, with moved-line colouring
-             ☾ -Staged -Main -Base -To -Stat -NameOnly -Word -NoPager ☽
+             ☾ -Staged -Main -Base -To -Stat -NameOnly -Word -NoPager -Live -IT ☽
    open     open the repo, merge requests, issues, pipelines, a branch, a file... in the browser
-             ☾ -Print -Remote -OriginType ☽
+             ☾ -Print -Remote -OriginType -Live -IT ☽
+   issue    list, open, create, pull, or push hosted issues
+             ☾ -Remote -OriginType -TokenVar -Title -Body -Label -Assigned -Priority -Count -File -Force -DryRun ☽
+   mr       list, create, or update hosted merge/pull requests
+             ☾ -Remote -OriginType -Base -Title -Body -TokenVar -DryRun ☽
 
  ░░░▌ Repo Setup ░
    setup    origin (or another remote), push url and the env-reading credential helper
@@ -138,9 +144,13 @@
    mirror   add or refresh a separate "mirror" remote and optionally push to it
              ☾ -Push -All -MirrorRefs ☽
    ignore   .gitignore templates, added idempotently
-             ☾ -List ☽
+             ☾ -List -Live -IT ☽
    config   show the effective configuration, or write an example config file
-             ☾ -Create ☽
+             ☾ -Create -Reload ☽
+   gitconfig read, change, or export scoped Git settings
+             ☾ -Scope -Key -Value -File -IncludeSensitive -Force -DryRun ☽
+   changelog generate or prepend Conventional Commit release notes
+             ☾ -Base -To -Name -File ☽
 
  ░░░▌ Diagnose ░
    check    does the token work, and does the repo exist? (via git ls-remote)
@@ -150,18 +160,21 @@
    sweep    one table for many repos; finds and migrates plaintext tokens
              ☾ -Depth -Detail -Fix -TokenVar -Force ☽
    semver   next SemVer calculated from Conventional Commits in Git history
-             ☾ -MinorTypes -PatchTypes ☽
+             ☾ -TagSuffix -Base -MinorTypes -PatchTypes ☽
 
  ░░░▌ Everywhere ░
    -DryRun    print the git commands that would change something instead of running them
    -Force     override a safety stop (the specific meaning is listed per mode)
    -Quiet     no output (the exit code and -PassThru still work)
    -CommandTrace show every git command the action runs, with exit code and timing (also in -PassThru Data.trace)
+   -Debug     print masked commands before execution; retain them in Data.debug (PowerShell common parameter)
+   -Live / -IT selection menus for switch, branch, log, diff, ignore and open; interactive terminal only
    -PassThru  also return a result object: Mode, Ok, ExitCode, Rows, Data
    -Json      print JSON, formatted through jq when available (implies -Quiet; not for log/diff)
    -Help      this screen, or gx <mode> -Help for one mode
 
- env   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR
+ env   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  FORGEJO_API_KEY
+       GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR
  exit  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)
 ```
 
