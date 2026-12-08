@@ -612,7 +612,7 @@ gx log -Me -Since 1.week -Grep fix
 
 > One path uses --follow (renames) and drops the graph.
 
-Panel border, width, padding, title placement and chrome gradient are configurable under `tui`. Set `tui.enabled` or `tui.gradient.enabled` to `false` for classic output or palette-coloured borders.
+Panel border, width, padding, title placement and chrome gradient are configurable under `tui`. Set `tui.showBorder` to `false` to hide the frame, `tui.gradient.enabled` to `false` for a palette-coloured border, or `tui.enabled` to `false` for classic output.
 
 #### `gx diff`
 
@@ -1172,7 +1172,7 @@ This setting affects `gx semver`; it does not rename tags or change `gx tag`.
 | `gitignore`                               | `default` templates for `gx init`, and your own `templates`                                                                    |
 | `recommended`                             | the global git settings `gx doctor -Fix` applies (only where unset)                                                            |
 | `palette`                                 | 256-colour codes for ordinary output; `menu` contains live-menu colour and emphasis roles (see below)                         |
-| `tui`                                     | all interactive GX panels: `enabled`, border, padding, sizing, title alignment, palette roles, and chrome `gradient`          |
+| `tui`                                     | all interactive GX panels: `enabled`, `showBorder`, border style, padding, sizing, title alignment, palette roles, and chrome `gradient` |
 
 The file-status and log accents can be overridden independently: `palette.modified` defaults to `216`
 (pastel orange), `palette.untracked` to `151` (soft green), `palette.author` to `117` (soft cyan), and
@@ -1214,9 +1214,11 @@ Run `gx config -Reload` after editing. The effective menu styles are available i
 `(gx config -Quiet -PassThru).Data.config.MenuPalette`. `NO_COLOR` disables
 colour, bold and italic styling together; selection data and labels stay plain.
 
-Interactive GX messages use command-scoped panels. Native Git output streams between panels. TUI defaults are a rounded border, one cell of padding, terminal width capped at 120 columns, a left-aligned title, and a horizontal cyan-to-magenta border gradient. `width: 0` follows the terminal and `maxWidth: 0` removes the cap. `borderStyle` accepts `Rounded`, `Thin`, or `Double`; palette roles accept any configured palette key or `none`. Redirected, `-Quiet`, `-Json`, and `-PassThru` output remains unframed.
+Interactive GX messages use command-scoped panels. Native Git output streams between panels. TUI defaults are a rounded border, one cell of padding, terminal width capped at 120 columns, a left-aligned title, and a four-step horizontal cyan-to-magenta gradient around the frame. `width: 0` follows the terminal and `maxWidth: 0` removes the cap. `borderStyle` accepts `Rounded`, `Thin`, or `Double`. Palette roles accept any configured palette key or `none`. Redirected, `-Quiet`, `-Json`, and `-PassThru` output remains unframed.
 
-The nested `gradient` object exposes `enabled`, `mode` (`Horizontal`, `Vertical`, `PerToken`), `start`/`end` RGB triples, and `colorMode` (`Auto`, `TrueColor`, `Xterm256`). It is restricted to panel chrome; status levels, Git log decoration and diff syntax retain their established colours. `Auto` uses truecolor only when the terminal advertises it and otherwise maps the gradient to xterm-256. `NO_COLOR` disables gradient and palette escapes. Invalid values are reported by `gx config` and retain their defaults.
+Set `showBorder: false` to keep the title and content colours with no frame. The default is `true`.
+
+The nested `gradient` object accepts `enabled`, `mode`, `steps` (2–6 colours including both endpoints), `start` and `end` RGB triples, and `colorMode` (`Auto`, `TrueColor`, `Xterm256`). In `Horizontal` mode, the left and right edges match their corners. `Vertical` shades both sides from top to bottom. `PerToken` colours connected shapes, so the connected frame shares one colour. Panel content keeps its own colours. `Auto` uses truecolor when the terminal advertises it and maps the palette to xterm-256 otherwise. `NO_COLOR` disables gradient and palette escapes. `gx config` reports invalid values and shows the effective gradient settings.
 
 Built-in `.gitignore` templates: `secrets os editor powershell node python dotnet hugo jekyll eleventy php rust go`
 (`gx ignore -List`). Blocks are marked `# gx:<name>` so re-applying adds nothing twice.

@@ -255,21 +255,42 @@ Describe 'gx' {
         It 'merges partial TUI settings over safe defaults' {
             Write-GxConfig @{ tui = @{ borderStyle = 'Double'; padding = 2; titleAlign = 'Center'; gradient = @{ mode = 'PerToken'; start = @(10, 20, 30) } } }
             $script:GxConfig.Tui.BorderStyle | Should -Be 'Double'
+            $script:GxConfig.Tui.ShowBorder | Should -BeTrue
             $script:GxConfig.Tui.Padding | Should -Be 2
             $script:GxConfig.Tui.TitleAlign | Should -Be 'Center'
             $script:GxConfig.Tui.Gradient.Mode | Should -Be 'PerToken'
+            $script:GxConfig.Tui.Gradient.Steps | Should -Be 4
             $script:GxConfig.Tui.Gradient.Start | Should -Be @(10, 20, 30)
             $script:GxConfig.Tui.Gradient.End | Should -Be @(255, 0, 150)
         }
+        It 'disables borders through the JSON config' {
+            Write-GxConfig @{ tui = @{ showBorder = $false } }
+            $config = gx config -Quiet -PassThru
+            $config.Data.config.Tui.Enabled | Should -BeTrue
+            $config.Data.config.Tui.ShowBorder | Should -BeFalse
+        }
+        It 'accepts <Steps> gradient steps from JSON' -ForEach @(@{ Steps = 2 }, @{ Steps = 6 }) {
+            Write-GxConfig @{ tui = @{ gradient = @{ steps = $Steps } } }
+            (gx config -Quiet -PassThru).Data.config.Tui.Gradient.Steps | Should -Be $Steps
+        }
+        It 'keeps the default when gradient.steps is <Steps>' -ForEach @(
+            @{ Steps = 1 }, @{ Steps = 7 }, @{ Steps = 3.5 }, @{ Steps = $null }
+        ) {
+            Write-GxConfig @{ tui = @{ gradient = @{ steps = $Steps } } }
+            $script:GxConfig.Tui.Gradient.Steps | Should -Be 4
+            $script:GxConfigState.Notes | Should -Contain 'tui.gradient.steps must be an integer from 2 to 6'
+        }
         It 'retains TUI defaults and reports invalid or unknown nested settings' {
-            Write-GxConfig @{ tui = @{ borderStyle = 'Glow'; padding = 99; borderRole = 'missing'; extra = 1; gradient = @{ colorMode = 'Ansi16'; start = @(999, 0); extra = 1 } } }
+            Write-GxConfig @{ tui = @{ borderStyle = 'Glow'; showBorder = 'false'; padding = 99; borderRole = 'missing'; extra = 1; gradient = @{ colorMode = 'Ansi16'; start = @(999, 0); extra = 1 } } }
             $script:GxConfig.Tui.BorderStyle | Should -Be 'Rounded'
+            $script:GxConfig.Tui.ShowBorder | Should -BeTrue
             $script:GxConfig.Tui.Padding | Should -Be 1
             $script:GxConfig.Tui.BorderRole | Should -Be 'dim'
             $script:GxConfig.Tui.Gradient.ColorMode | Should -Be 'Auto'
             $script:GxConfig.Tui.Gradient.Start | Should -Be @(0, 150, 255)
             $notes = $script:GxConfigState.Notes -join ' '
             $notes | Should -Match 'tui\.borderStyle'
+            $notes | Should -Match 'tui\.showBorder'
             $notes | Should -Match 'tui\.gradient\.start'
             $notes | Should -Match 'tui\.extra'
         }
@@ -2114,6 +2135,33 @@ Describe 'gx' {
             $script:GxColorOn = $true; $script:GxConfig.Tui.Gradient.Enabled = $false
             @(_GxGradientLines @('plain'))[0] | Should -Be 'plain'
         }
+        It 'uses <Steps> horizontal colours and matches both side borders to the corners' -ForEach @(
+            @{ Steps = 2 }, @{ Steps = 4 }, @{ Steps = 6 }
+        ) {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $script:GxConfig.Tui.Gradient.Steps = $Steps
+            $script:GxConfig.Tui.Width = 40
+            $esc = [char]27
+            $lines = @(_GxPanelLines -Title 'gx' -Content @('alpha', 'beta') -Gradient)
+            $colours = @([regex]::Matches($lines[-1], "$esc\[38;2;[\d;]+m").Value | Select-Object -Unique)
+            $colours.Count | Should -Be $Steps
+            foreach ($line in $lines) { (Get-ClapVisibleLength $line) | Should -Be 40 }
+            foreach ($line in $lines[1..2]) {
+                $line | Should -Match "^$esc\[38;2;0;150;255m│$esc\[0m.*$esc\[38;2;255;0;150m│$esc\[0m$"
+            }
+        }
+        It 'shades both side borders vertically between the top and bottom colours' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $script:GxConfig.Tui.Gradient.Mode = 'Vertical'
+            $esc = [char]27
+            $lines = @(_GxPanelLines -Content @('alpha', 'beta') -Gradient)
+            $lines[0] | Should -Match "^$esc\[38;2;0;150;255m╭"
+            $lines[1] | Should -Match "^$esc\[38;2;85;100;220m│.*$esc\[38;2;85;100;220m│"
+            $lines[2] | Should -Match "^$esc\[38;2;170;50;185m│.*$esc\[38;2;170;50;185m│"
+            $lines[3] | Should -Match "^$esc\[38;2;255;0;150m╰"
+        }
         It 'applies gradients to chrome without replacing content colours' {
             $script:GxColorOn = $true
             $script:GxConfig.Tui.Width = 40; $script:GxConfig.Tui.MaxWidth = 40
@@ -2123,7 +2171,19 @@ Describe 'gx' {
             $lines = @(_GxPanelLines -Title 'gx status' -Content @($content) -Gradient)
             $lines[0] | Should -Match "$esc\[38;2;"
             $lines[1] | Should -Match "$esc\[38;5;196msemantic"
-            $lines[1] | Should -Not -Match "$esc\[38;2;"
+            $lines[1] | Should -Match "│$esc\[0m $esc\[38;5;196msemantic$esc\[0m +$esc\[38;2;255;0;150m│"
+        }
+        It 'keeps the title and content colours when the frame is hidden' {
+            $script:GxColorOn = $true
+            $script:GxConfig.Tui.ShowBorder = $false
+            $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
+            $esc = [char]27
+            $content = "${esc}[38;5;196msemantic${esc}[0m"
+            $lines = @(_GxPanelLines -Title 'gx status' -Content @($content) -Gradient)
+            $lines.Count | Should -Be 2
+            $lines[0] | Should -Match "$esc\[38;5;\d+mgx status$esc\[0m"
+            $lines[1] | Should -Be " $content"
+            ($lines -join "`n") | Should -Not -Match "[╭╮╰╯│─]|$esc\[38;2;"
         }
         It 'wraps an ordinary interactive mode in one command-scoped panel' {
             Mock _GxUseTuiPanel { $true }

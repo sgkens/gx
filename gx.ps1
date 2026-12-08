@@ -201,6 +201,7 @@ function _GxDefaultConfig {
     }
     Tui = @{
         Enabled      = $true
+        ShowBorder   = $true
         BorderStyle  = 'Rounded' # Rounded | Thin | Double
         Padding      = 1
         Width        = 0         # 0 = terminal width
@@ -212,6 +213,7 @@ function _GxDefaultConfig {
         Gradient = @{
             Enabled   = $true
             Mode      = 'Horizontal' # Horizontal | Vertical | PerToken
+            Steps     = 4            # 2–6 colours, including the endpoints
             Start     = @(0, 150, 255)
             End       = @(255, 0, 150)
             ColorMode = 'Auto'       # Auto | TrueColor | Xterm256
@@ -1902,6 +1904,15 @@ function _GxGradientLines {
     $tokens = ConvertTo-AsciiTokens -Lines $raw -Connectivity 8
     $map = New-Object 'string[,]' $tokens.Height, $tokens.Width
     $trueColor = $g.ColorMode -eq 'TrueColor' -or ($g.ColorMode -eq 'Auto' -and ($env:COLORTERM -match 'truecolor|24bit' -or $env:TERM -match 'direct'))
+    $lastStep = $g.Steps - 1
+    $codes = for ($step = 0; $step -le $lastStep; $step++) {
+        $rgb = Get-GradientColor -T ($step / $lastStep) -Start $g.Start -End $g.End
+        if ($trueColor) { "38;2;$rgb" }
+        else {
+            $red, $green, $blue = $rgb -split ';'
+            '38;5;' + (_GxRgbToXterm $red $green $blue)
+        }
+    }
     foreach ($token in $tokens.Tokens) {
         foreach ($cell in $token.Cells) {
             $y, $x = $cell
@@ -1910,8 +1921,8 @@ function _GxGradientLines {
                 'PerToken' { $t = if ($tokens.Tokens.Count -gt 1) { $token.Id / ($tokens.Tokens.Count - 1) } else { 0 } }
                 default    { $t = if ($tokens.Width -gt 1) { $x / ($tokens.Width - 1) } else { 0 } }
             }
-            $rgb = (Get-GradientColor -T $t -Start $g.Start -End $g.End) -split ';' | ForEach-Object { [int]$_ }
-            $map[$y, $x] = if ($trueColor) { "38;2;$($rgb -join ';')" } else { '38;5;' + (_GxRgbToXterm $rgb[0] $rgb[1] $rgb[2]) }
+            $step = [int][Math]::Round($t * $lastStep, [MidpointRounding]::AwayFromZero)
+            $map[$y, $x] = $codes[$step]
         }
     }
 
@@ -1938,15 +1949,15 @@ function _GxGradientLines {
 function _GxPanelLines {
     param([string[]]$Content, [string]$Title, [switch]$Gradient)
     $tui = $script:GxConfig.Tui
-    $glyph = _GxTuiGlyphs $tui.BorderStyle
     $terminalWidth = _GxTerminalWidth
     $width = if ($tui.Width -gt 0) { [int]$tui.Width } else { $terminalWidth }
     $width = [Math]::Min($width, $terminalWidth)
     if ($tui.MaxWidth -gt 0) { $width = [Math]::Min($width, [int]$tui.MaxWidth) }
     $width = [Math]::Max(20, $width)
     $padding = [Math]::Max(0, [Math]::Min([int]$tui.Padding, 8))
-    $innerWidth = $width - 2
+    $innerWidth = if ($tui.ShowBorder) { $width - 2 } else { $width }
     $contentWidth = [Math]::Max(1, $innerWidth - (2 * $padding))
+    $inset = ' ' * $padding
 
     $rendered = [System.Collections.Generic.List[string]]::new()
     foreach ($item in @($Content)) {
@@ -1958,8 +1969,17 @@ function _GxPanelLines {
             $rendered.Add((_GxTuiRole $tui.ContentRole $clipped))
         }
     }
-    if (-not $rendered.Count) { $rendered.Add('') }
+    if (-not $tui.ShowBorder) {
+        if ($Title) {
+            $heading = _GxTuiRole $tui.TitleRole (_GxClipText (_GxMask $Title) $contentWidth '…')
+            $inset + (Pad-AnsiString -Text $heading -Width $contentWidth -Align $tui.TitleAlign).TrimEnd()
+        }
+        foreach ($line in $rendered) { $inset + $line }
+        return
+    }
 
+    if (-not $rendered.Count) { $rendered.Add('') }
+    $glyph = _GxTuiGlyphs $tui.BorderStyle
     $titleText = if ($Title) { ' ' + (_GxClipText (_GxMask $Title) ([Math]::Max(1, $innerWidth - 2)) '…') + ' ' } else { '' }
     $titleLength = $titleText.Length
     $titleAt = switch ($tui.TitleAlign) {
@@ -1971,19 +1991,27 @@ function _GxPanelLines {
     $rightRule = $glyph.Horizontal * [Math]::Max(0, $innerWidth - $titleAt - $titleLength)
     $topPlain = $glyph.TopLeft + $leftRule + $titleText + $rightRule + $glyph.TopRight
     $bottomPlain = $glyph.BottomLeft + ($glyph.Horizontal * $innerWidth) + $glyph.BottomRight
-    if ($Gradient -and $script:GxColorOn -and $tui.Gradient.Enabled) {
-        $chrome = @(_GxGradientLines @($topPlain, $bottomPlain))
-        $top = $chrome[0]; $bottom = $chrome[1]
+    $useGradient = $Gradient -and $script:GxColorOn -and $tui.Gradient.Enabled
+    if ($useGradient) {
+        # Shade the full frame before inserting the independently styled content.
+        $gap = ' ' * $innerWidth
+        $sidePlain = $glyph.Vertical + $gap + $glyph.Vertical
+        $frame = @($topPlain) + (@($sidePlain) * $rendered.Count) + @($bottomPlain)
+        $chrome = @(_GxGradientLines $frame)
+        $top = $chrome[0]; $bottom = $chrome[-1]
     } else {
         $top = (_GxTuiRole $tui.BorderRole ($glyph.TopLeft + $leftRule)) + (_GxTuiRole $tui.TitleRole $titleText) + (_GxTuiRole $tui.BorderRole ($rightRule + $glyph.TopRight))
         $bottom = _GxTuiRole $tui.BorderRole $bottomPlain
+        $side = _GxTuiRole $tui.BorderRole $glyph.Vertical
     }
 
     $out = [System.Collections.Generic.List[string]]::new()
     $out.Add($top)
     for ($i = 0; $i -lt $rendered.Count; $i++) {
         $line = Pad-AnsiString -Text $rendered[$i] -Width $contentWidth -Align Left -Truncate
-        $out.Add((_GxTuiRole $tui.BorderRole $glyph.Vertical) + (' ' * $padding) + $line + (' ' * $padding) + (_GxTuiRole $tui.BorderRole $glyph.Vertical))
+        $body = $inset + $line + $inset
+        if ($useGradient) { $out.Add($chrome[$i + 1].Replace($gap, $body)) }
+        else { $out.Add($side + $body + $side) }
     }
     $out.Add($bottom)
     return $out.ToArray()
@@ -4728,10 +4756,13 @@ function _GxLoadConfig {
         }
         if ($j.tui -is [hashtable]) {
             $t = $j.tui; $ct = $c.Tui
-            $tuiKnown = 'enabled', 'borderStyle', 'padding', 'width', 'maxWidth', 'titleAlign', 'borderRole', 'titleRole', 'contentRole', 'gradient'
+            $tuiKnown = 'enabled', 'showBorder', 'borderStyle', 'padding', 'width', 'maxWidth', 'titleAlign', 'borderRole', 'titleRole', 'contentRole', 'gradient'
             foreach ($k in $t.Keys) { if ($tuiKnown -notcontains $k) { $st.Notes += "tui.$k is not a known setting" } }
             if ($null -ne $t.enabled) {
                 if ($t.enabled -is [bool]) { $ct.Enabled = $t.enabled } else { $st.Notes += 'tui.enabled must be true or false' }
+            }
+            if ($t.ContainsKey('showBorder')) {
+                if ($t.showBorder -is [bool]) { $ct.ShowBorder = $t.showBorder } else { $st.Notes += 'tui.showBorder must be true or false' }
             }
             foreach ($entry in @(@('borderStyle', 'BorderStyle', @('Rounded', 'Thin', 'Double')), @('titleAlign', 'TitleAlign', @('Left', 'Center', 'Right')))) {
                 $jsonKey, $configKey, $allowed = $entry
@@ -4758,10 +4789,15 @@ function _GxLoadConfig {
             }
             if ($t.gradient -is [hashtable]) {
                 $g = $t.gradient; $cg = $ct.Gradient
-                $gradientKnown = 'enabled', 'mode', 'start', 'end', 'colorMode'
+                $gradientKnown = 'enabled', 'mode', 'steps', 'start', 'end', 'colorMode'
                 foreach ($k in $g.Keys) { if ($gradientKnown -notcontains $k) { $st.Notes += "tui.gradient.$k is not a known setting" } }
                 if ($null -ne $g.enabled) {
                     if ($g.enabled -is [bool]) { $cg.Enabled = $g.enabled } else { $st.Notes += 'tui.gradient.enabled must be true or false' }
+                }
+                if ($g.ContainsKey('steps')) {
+                    $steps = 0
+                    if ([int]::TryParse("$($g.steps)", [ref]$steps) -and $steps -ge 2 -and $steps -le 6) { $cg.Steps = $steps }
+                    else { $st.Notes += 'tui.gradient.steps must be an integer from 2 to 6' }
                 }
                 foreach ($entry in @(@('mode', 'Mode', @('Horizontal', 'Vertical', 'PerToken')), @('colorMode', 'ColorMode', @('Auto', 'TrueColor', 'Xterm256')))) {
                     $jsonKey, $configKey, $allowed = $entry
@@ -4922,6 +4958,7 @@ $script:GxConfigExample = @'
 
   "tui": {
     "enabled": true,
+    "showBorder": true,
     "borderStyle": "Rounded",
     "padding": 1,
     "width": 0,
@@ -4933,6 +4970,7 @@ $script:GxConfigExample = @'
     "gradient": {
       "enabled": true,
       "mode": "Horizontal",
+      "steps": 4,
       "start": [0, 150, 255],
       "end": [255, 0, 150],
       "colorMode": "Auto"
@@ -5558,8 +5596,9 @@ function _GxConfigMode {
     _GxRow 'info' 'semver suffix' $(if ($null -eq $c.Semver.TagSuffix) { '(automatic)' } elseif ($c.Semver.TagSuffix -eq '') { '(stable tags only)' } else { $c.Semver.TagSuffix })
     _GxRow 'info' 'trace log' $(if (_GxTraceLogPath) { "$(_GxTraceLogPath)  (used by -CommandTrace)" } else { 'none  (set "traceLog" or $env:GX_TRACE_LOG to keep a file of every -CommandTrace run)' })
     $t = $c.Tui; $g = $t.Gradient
-    _GxRow 'info' 'tui' (New-kvstring "$(if ($t.Enabled) { 'on' } else { 'off' })   {confval:kv:border=$($t.BorderStyle)}   {confval:kv:width=$($t.Width)/$($t.MaxWidth)}   {prop:kv:padding=$($t.Padding)}")
-    _GxRow 'info' 'gradient' (New-kvstring "$(if ($g.Enabled) { 'on' } else { 'off' })   {confval:kv:mode=$($g.Mode)}   {prop:kv:color=$($g.ColorMode)}   {prop:kv:start=$($g.Start -join ',')}   {prop:kv:end=$($g.End -join ',')}")
+    $border = if ($t.ShowBorder) { $t.BorderStyle } else { 'off' }
+    _GxRow 'info' 'tui' (New-kvstring "$(if ($t.Enabled) { 'on' } else { 'off' })   {confval:kv:border=$border}   {confval:kv:width=$($t.Width)/$($t.MaxWidth)}   {prop:kv:padding=$($t.Padding)}")
+    _GxRow 'info' 'gradient' (New-kvstring "$(if ($g.Enabled) { 'on' } else { 'off' })   {confval:kv:mode=$($g.Mode)}   {prop:kv:steps=$($g.Steps)}   {prop:kv:color=$($g.ColorMode)}   {prop:kv:start=$($g.Start -join ',')}   {prop:kv:end=$($g.End -join ',')}")
     _GxRow 'info' 'commit types' ($c.CommitTypes -join ', ')
     _GxRow 'info' 'init ignore' ($c.Gitignore.Default -join ', ')
     $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu; Tui = $c.Tui }

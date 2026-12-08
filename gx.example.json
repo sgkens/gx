@@ -33,6 +33,7 @@
 
   "tui": {
     "enabled": true,
+    "showBorder": true,
     "borderStyle": "Rounded",
     "padding": 1,
     "width": 0,
@@ -44,6 +45,7 @@
     "gradient": {
       "enabled": true,
       "mode": "Horizontal",
+      "steps": 4,
       "start": [0, 150, 255],
       "end": [255, 0, 150],
       "colorMode": "Auto"
