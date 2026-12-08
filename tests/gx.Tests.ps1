@@ -341,6 +341,30 @@ Describe 'gx' {
             gx config reload -Quiet | Out-Null
             $script:GxConfig.Palette.label | Should -Be 84
         }
+        It 'accepts xterm palette endpoints and keeps defaults for invalid codes' {
+            Write-GxConfig @{ palette = @{ staged = 0; created = 255; modified = -1; deleted = 256 } }
+            $script:GxConfig.Palette.staged | Should -Be 0
+            $script:GxConfig.Palette.created | Should -Be 255
+            $script:GxConfig.Palette.modified | Should -Be 214
+            $script:GxConfig.Palette.deleted | Should -Be 203
+            $script:GxConfigState.Notes | Should -Contain 'palette.modified must be an integer from 0 to 255'
+            $script:GxConfigState.Notes | Should -Contain 'palette.deleted must be an integer from 0 to 255'
+        }
+        It 'applies the configured bracket, key, value, and type colours to config output' {
+            Write-GxConfig @{ palette = @{ kvBracket = 22; kvKey = 28; kvValue = 33; kvType = 50 } }
+            Mock _GxUseColor { $true }
+            Mock _GxUseTuiPanel { $false }
+            $noColor = $env:NO_COLOR
+            try {
+                $env:NO_COLOR = $null
+                $output = ((& { gx config } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+                $esc = [char]27
+                $output | Should -Match "$esc\[1;38;5;22m\{"
+                $output | Should -Match "$esc\[1;38;5;28mbranch"
+                $output | Should -Match "$esc\[1;38;5;33mmain"
+                $output | Should -Match "$esc\[1;38;5;50mCONFVAL"
+            } finally { $env:NO_COLOR = $noColor }
+        }
         It 'survives invalid JSON (warns, keeps defaults)' {
             $path = Join-Path $script:Sandbox 'broken.json'; Set-Content $path '{ not json'
             $env:GX_CONFIG = $path
@@ -1127,34 +1151,57 @@ Describe 'gx' {
             (Row $r 'changes').Level | Should -Be 'warn'
             (Row $r 'changes').Value | Should -Match '1 modified, 1 untracked'
         }
-        It 'colours tracked and new paths with pastel colours and keeps results plain' {
-            New-Linked 'st-pastel' | Out-Null
-            Add-Content readme.md 'modified'
-            Set-Content new.txt 'new'
-            Mock _GxUseColor { $true }
-            $records = @(gx status -Detail Full -PassThru 6>&1)
-            $display = ($records | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join "`n"
-            $display | Should -Match ([regex]::Escape("$([char]27)[38;5;216m M  readme.md"))
-            $display | Should -Match ([regex]::Escape("$([char]27)[38;5;151m??  new.txt"))
-            $display | Should -Match ([regex]::Escape("$([char]27)[38;5;109m"))
-            $r = $records | Where-Object { $_.PSObject.Properties.Name -contains 'Ok' } | Select-Object -Last 1
-            $r.Data.status.Modified | Should -Be 1
-            $r.Data.status.Untracked | Should -Be 1
-            ($r | ConvertTo-Json -Depth 8).Contains([char]27) | Should -BeFalse
-            ($r.Rows.Value -join ' ') | Should -Match '1 modified, 1 untracked'
-        }
         It 'keeps coloured status values plain under NO_COLOR and in JSON' {
             New-TestRepo 'st-pastel-plain' -Commit | Out-Null
             Add-Content readme.md 'modified'
             Set-Content new.txt 'new'
             $display = gx status -Detail Full 6>&1 | Out-String
             $display.Contains([char]27) | Should -BeFalse
-            $display | Should -Match '\?\?  new.txt'
-            $display | Should -Match ' M  readme.md'
+            $display | Should -Match '\?\?  new\.txt'
+            $display | Should -Match 'M\s+readme\.md'
             $r = gx status -Json | ConvertFrom-Json
             $r.Ok | Should -BeTrue
             $r.Data.status.Modified | Should -Be 1
             $r.Data.status.Untracked | Should -Be 1
+        }
+        It 'separates staged paths and colours each working-tree state using the palette' {
+            New-TestRepo 'st-groups' -Commit | Out-Null
+            foreach ($file in 'staged-delete.txt', 'unstaged-delete.txt', 'both.txt') {
+                Set-Content -LiteralPath $file 'base'
+            }
+            git add -- staged-delete.txt unstaged-delete.txt both.txt
+            git commit -qm 'chore: seed status entries'
+            git rm -- staged-delete.txt | Out-Null
+            Remove-Item -LiteralPath unstaged-delete.txt
+            Add-Content -LiteralPath both.txt 'staged'
+            git add -- both.txt
+            Add-Content -LiteralPath both.txt 'unstaged'
+            Set-Content -LiteralPath intent.txt 'new'
+            git add -N -- intent.txt
+            Set-Content -LiteralPath new.txt 'untracked'
+
+            Mock _GxUseColor { $true }
+            Mock _GxUseTuiPanel { $false }
+            $esc = [char]27
+            try {
+                $output = ((& { gx status } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+                $plain = $script:ClapAnsiPattern.Replace($output, '')
+                $plain | Should -Match '(?m)^\s*Staged\n +M +both\.txt\n +D +staged-delete\.txt\n\n +Unstaged\n'
+                $plain | Should -Match '(?m)^ +D +unstaged-delete\.txt\n\n +Untracked\n +\?\? +new\.txt$'
+                $output | Should -Match "$esc\[38;5;114mD +staged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;203mD +unstaged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;216mM +both\.txt"
+                $output | Should -Match "$esc\[38;5;81mA +intent\.txt"
+                $output | Should -Match "$esc\[38;5;151m\?\? +new\.txt"
+
+                Write-GxConfig @{ palette = @{ staged = 46; deleted = 196; modified = 208; created = 45; untracked = 51 } }
+                $output = ((& { gx status } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+                $output | Should -Match "$esc\[38;5;46mD +staged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;196mD +unstaged-delete\.txt"
+                $output | Should -Match "$esc\[38;5;208mM +both\.txt"
+                $output | Should -Match "$esc\[38;5;45mA +intent\.txt"
+                $output | Should -Match "$esc\[38;5;51m\?\? +new\.txt"
+            } finally { Reset-GxConfig }
         }
         It 'shows ahead and behind' {
             New-Linked 'st-ahead' | Out-Null
@@ -2117,6 +2164,44 @@ Describe 'gx' {
             $plain | Should -Match '(?m)^\s+☾ -Create -Base ☽'
             $plain | Should -Match '(?m)^\s+☾ -Patch ☽'
             $plain | Should -Not -Match '(?m)^\s+params\s+'
+        }
+        It 'joins help group headings to both edges with the <Style> border' -ForEach @(
+            @{ Style = 'Rounded'; Left = '├'; Rule = '─'; Right = '┤' },
+            @{ Style = 'Thin';    Left = '├'; Rule = '─'; Right = '┤' },
+            @{ Style = 'Double';  Left = '╠'; Rule = '═'; Right = '╣' }
+        ) {
+            Mock _GxUseTuiPanel { $true }
+            Write-GxConfig @{ tui = @{ width = 40; borderStyle = $Style } }
+            try {
+                $output = @(& { gx help } 6>&1 | ForEach-Object { $_.MessageData.ToString() })
+                $dividers = @($output | Where-Object { $_.StartsWith($Left) })
+                $dividers.Count | Should -Be ($script:GxGroups.Count + 1)
+                $dividers[0] | Should -Match "^$Left$Rule{2}▌ Everyday ▌$Rule+$Right$"
+                foreach ($line in $dividers) { $line.Length | Should -Be 40 }
+            } finally { Reset-GxConfig }
+        }
+        It 'blends the help divider into the gradient and keeps the label palette' {
+            Mock _GxUseTuiPanel { $true }
+            Mock _GxUseColor { $true }
+            Write-GxConfig @{ palette = @{ label = 75 }; tui = @{ width = 55; gradient = @{ colorMode = 'TrueColor' } } }
+            try {
+                $output = @(& { gx help } 6>&1 | ForEach-Object { $_.MessageData.ToString() })
+                $divider = $output | Where-Object { $_ -match '▌ Everyday ▌' }
+                $esc = [char]27
+                $divider | Should -Match "^$esc\[38;2;0;150;255m├"
+                $divider | Should -Match "$esc\[38;5;75m▌ Everyday ▌"
+                $divider | Should -Match "$esc\[38;2;255;0;150m─*┤$esc\[0m$"
+                (Get-ClapVisibleLength $divider) | Should -Be 55
+            } finally { Reset-GxConfig }
+        }
+        It 'keeps the unframed help headings when borders are hidden' {
+            Mock _GxUseTuiPanel { $true }
+            Write-GxConfig @{ tui = @{ showBorder = $false } }
+            try {
+                $output = (& { gx help } 6>&1 | Out-String)
+                $output | Should -Match '░░░▌ Everyday ░'
+                $output | Should -Not -Match '[├┤╠╣]'
+            } finally { Reset-GxConfig }
         }
         It 'uses stable plain output when redirected' {
             [Console]::IsOutputRedirected | Should -BeTrue

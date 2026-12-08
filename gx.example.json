@@ -63,12 +63,18 @@
     "warn": 214,
     "err": 203,
     "dim": 244,
+    "hash": 214,
+    "mode": 141,
     "subject": 252,
     "body": 250,
+    "staged": 114,
+    "deleted": 203,
     "modified": 216,
+    "created": 81,
     "untracked": 151,
     "author": 117,
     "date": 109,
+    "kvBracket": 13, "kvKey": 12, "kvValue": 8, "kvType": 6, "kvInfo": 7, "kvWarn": 3, "kvError": 1,
     "menu": {
       "title": {
         "color": 183,

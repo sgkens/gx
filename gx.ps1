@@ -188,7 +188,11 @@ function _GxDefaultConfig {
     TokenHelperShell = 'PowerShell' # PowerShell (pwsh) | Sh; both read process environment variables
     LogCount = 25                # default -Count for Log (0 = unlimited)
     Semver = @{ TagSuffix = $null } # null = automatic tag family; empty string = stable tags only
-    Palette  = @{ label = 39; ok = 114; warn = 214; err = 203; dim = 244; hash = 214; mode = 141; subject = 252; body = 250; modified = 216; untracked = 151; author = 117; date = 109
+    Palette  = @{
+        label = 39; ok = 114; warn = 214; err = 203; dim = 244; hash = 214; mode = 141
+        subject = 252; body = 250; author = 117; date = 109
+        staged = 114; deleted = 203; modified = 216; created = 81; untracked = 151
+        kvBracket = 13; kvKey = 12; kvValue = 8; kvType = 6; kvInfo = 7; kvWarn = 3; kvError = 1
         Menu = @{
             title = @{ Color = 183; Bold = $true; Italic = $false }
             controls = @{ Color = 117; Bold = $true; Italic = $false }
@@ -1307,34 +1311,25 @@ function New-Kvinc {
 
     $esc = [char]27
     $reset = "$esc[0m"
-    $utility = @{
-        kvinc_bracket_color  = "95"
-        kvinc_bracket_format = ";1"
-        kvinc_type_color     = "90"
-        kvinc_type_format    = ";1"
-        kvinc_key_color      = "94"
-        kvinc_key_format     = ";1"
-        kvinc_value_color    = "90"
-        kvinc_value_format   = ";1"
-    }
-
-    $brkStart = "$esc[$($utility.kvinc_bracket_color)$($utility.kvinc_bracket_format)m{$reset"
-    $brkEnd   = "$esc[$($utility.kvinc_bracket_color)$($utility.kvinc_bracket_format)m}$reset"
-    $colKey   = "$esc[$($utility.kvinc_key_color)$($utility.kvinc_key_format)m$keyName$reset"
-    $colColon = "$esc[$($utility.kvinc_bracket_color)$($utility.kvinc_bracket_format)m:$reset"
-    $colVal   = "$esc[$($utility.kvinc_value_color)$($utility.kvinc_value_format)m$KeyValue$reset"
+    $p = $script:GxConfig.Palette
+    $brk = "${esc}[1;38;5;$($p.kvBracket)m"
+    $brkStart = "${brk}{$reset"
+    $brkEnd   = "${brk}}$reset"
+    $colKey   = "${esc}[1;38;5;$($p.kvKey)m$keyName$reset"
+    $colColon = "${brk}:$reset"
+    $colVal   = "${esc}[1;38;5;$($p.kvValue)m$KeyValue$reset"
 
     if ($type -eq 'none') {
         return "$brkStart $colKey $colColon $colVal $brkEnd"
     }
 
     $tagColor = switch ($type) {
-        'inf'  { '37' }
-        'wrn'  { '33' }
-        'err'  { '31' }
-        default { '36' }
+        'inf'   { $p.kvInfo }
+        'wrn'   { $p.kvWarn }
+        'err'   { $p.kvError }
+        default { $p.kvType }
     }
-    $colType = "$esc[$tagColor$($utility.kvinc_type_format)m$($type.ToUpper())$reset ≡"
+    $colType = "${esc}[1;38;5;${tagColor}m$($type.ToUpper())$reset ≡"
 
     return "$brkStart $colType $colKey $colColon $colVal $brkEnd"
 }
@@ -1874,9 +1869,9 @@ function _GxItalic {
 function _GxTuiGlyphs {
     param([string]$Style = 'Rounded')
     switch ($Style) {
-        'Double' { return @{ TopLeft = '╔'; TopRight = '╗'; BottomLeft = '╚'; BottomRight = '╝'; Horizontal = '═'; Vertical = '║' } }
-        'Thin'   { return @{ TopLeft = '┌'; TopRight = '┐'; BottomLeft = '└'; BottomRight = '┘'; Horizontal = '─'; Vertical = '│' } }
-        default  { return @{ TopLeft = '╭'; TopRight = '╮'; BottomLeft = '╰'; BottomRight = '╯'; Horizontal = '─'; Vertical = '│' } }
+        'Double' { return @{ TopLeft = '╔'; TopRight = '╗'; BottomLeft = '╚'; BottomRight = '╝'; Horizontal = '═'; Vertical = '║'; LeftJoin = '╠'; RightJoin = '╣' } }
+        'Thin'   { return @{ TopLeft = '┌'; TopRight = '┐'; BottomLeft = '└'; BottomRight = '┘'; Horizontal = '─'; Vertical = '│'; LeftJoin = '├'; RightJoin = '┤' } }
+        default  { return @{ TopLeft = '╭'; TopRight = '╮'; BottomLeft = '╰'; BottomRight = '╯'; Horizontal = '─'; Vertical = '│'; LeftJoin = '├'; RightJoin = '┤' } }
     }
 }
 
@@ -1985,8 +1980,9 @@ function _GxWrapPanelLine {
 }
 
 function _GxPanelLines {
-    param([string[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap)
+    param([object[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap)
     $tui = $script:GxConfig.Tui
+    $glyph = _GxTuiGlyphs $tui.BorderStyle
     $terminalWidth = _GxTerminalWidth -Minimum 20
     $width = if ($tui.Width -gt 0) { [int]$tui.Width } else { $terminalWidth }
     $width = [Math]::Min($width, $terminalWidth)
@@ -1998,7 +1994,20 @@ function _GxPanelLines {
     $inset = ' ' * $padding
 
     $rendered = [System.Collections.Generic.List[string]]::new()
+    $dividers = @{}
     foreach ($item in @($Content)) {
+        if ($item -is [hashtable] -and $item.Divider) {
+            # Reserve two rule cells on the left, one on the right, and the label caps.
+            $label = '▌ ' + (_GxClipText $item.Divider ($innerWidth - 7) '…') + ' ▌'
+            $dividers[$rendered.Count] = @{
+                Label = $label
+                Gap = ' ' * $label.Length
+                Left = $glyph.LeftJoin + ($glyph.Horizontal * 2)
+                Right = ($glyph.Horizontal * ($innerWidth - 2 - $label.Length)) + $glyph.RightJoin
+            }
+            $rendered.Add('')
+            continue
+        }
         foreach ($line in @("$item" -split '\r?\n', 0, 'RegexMatch')) {
             $masked = _GxMask $line
             if ($Wrap) {
@@ -2023,7 +2032,6 @@ function _GxPanelLines {
     }
 
     if (-not $rendered.Count) { $rendered.Add('') }
-    $glyph = _GxTuiGlyphs $tui.BorderStyle
     $titleText = if ($Title) { ' ' + (_GxClipText (_GxMask $Title) ([Math]::Max(1, $innerWidth - 2)) '…') + ' ' } else { '' }
     $titleLength = $titleText.Length
     $titleAt = switch ($tui.TitleAlign) {
@@ -2041,6 +2049,10 @@ function _GxPanelLines {
         $gap = ' ' * $innerWidth
         $sidePlain = $glyph.Vertical + $gap + $glyph.Vertical
         $frame = @($topPlain) + (@($sidePlain) * $rendered.Count) + @($bottomPlain)
+        foreach ($i in $dividers.Keys) {
+            $divider = $dividers[$i]
+            $frame[$i + 1] = $divider.Left + $divider.Gap + $divider.Right
+        }
         $chrome = @(_GxGradientLines $frame)
         $top = $chrome[0]; $bottom = $chrome[-1]
     } else {
@@ -2052,6 +2064,15 @@ function _GxPanelLines {
     $out = [System.Collections.Generic.List[string]]::new()
     $out.Add($top)
     for ($i = 0; $i -lt $rendered.Count; $i++) {
+        $divider = $dividers[$i]
+        if ($divider) {
+            $label = _GxTuiRole 'label' $divider.Label
+            if ($useGradient) { $out.Add($chrome[$i + 1].Replace($divider.Gap, $label)) }
+            else {
+                $out.Add((_GxTuiRole $tui.BorderRole $divider.Left) + $label + (_GxTuiRole $tui.BorderRole $divider.Right))
+            }
+            continue
+        }
         $line = if ($Wrap) { $rendered[$i] } else {
             Pad-AnsiString -Text $rendered[$i] -Width $contentWidth -Align Left -Truncate
         }
@@ -2064,7 +2085,7 @@ function _GxPanelLines {
 }
 
 function _GxWritePanel {
-    param([string[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap, [switch]$PageLog)
+    param([object[]]$Content, [string]$Title, [switch]$Gradient, [switch]$Wrap, [switch]$PageLog)
     $lines = @(_GxPanelLines -Content $Content -Title $Title -Gradient:$Gradient -Wrap:$Wrap)
     if ($PageLog) {
         $PSNativeCommandUseErrorActionPreference = $false
@@ -2092,7 +2113,7 @@ function _GxUseTuiPanel {
 function _GxBeginPanel {
     param([string]$Title)
     $script:GxPanelTitle = $Title
-    $script:GxPanelBuffer = [System.Collections.Generic.List[string]]::new()
+    $script:GxPanelBuffer = [System.Collections.Generic.List[object]]::new()
 }
 
 function _GxEmit {
@@ -3350,14 +3371,50 @@ function _GxWorkStatus {
     return $w
 }
 
-function _GxStatusEntryLine {
-    param($E)
+function _GxStatusChanges {
+    param($Entries, [int]$Limit)
+    if ($script:GxQuiet) { return }
+    $visible = @($Entries | Sort-Object -Stable {
+        if ($_.Kind -eq 'unmerged') { 0 }
+        elseif ($_.Kind -eq 'untracked') { 3 }
+        elseif ($_.XY[0] -ne '.') { 1 }
+        else { 2 }
+    } | Select-Object -First $Limit)
+    $groups = [ordered]@{
+        Conflicts = @($visible | Where-Object Kind -eq 'unmerged')
+        Staged    = @($visible | Where-Object { $_.Kind -eq 'change' -and $_.XY[0] -ne '.' })
+        Unstaged  = @($visible | Where-Object { $_.Kind -eq 'change' -and $_.XY[1] -ne '.' })
+        Untracked = @($visible | Where-Object Kind -eq 'untracked')
+    }
     $p = $script:GxConfig.Palette
-    # Colour the path as well as its two-column Git status; keep columns intact.
-    if ($E.Kind -eq 'untracked') { return ('        ' + (_GxC $p.untracked ('??  ' + $E.Path))) }
-    if ($E.Kind -eq 'unmerged')  { return ('        ' + (_GxC $p.err ('UU  ' + $E.Path))) }
-    $x = ([string]$E.XY[0]).Replace('.', ' '); $y = ([string]$E.XY[1]).Replace('.', ' ')
-    return ('        ' + (_GxC $p.modified ($x + $y + '  ' + $E.Path)))
+    foreach ($group in $groups.Keys) {
+        if (-not $groups[$group].Count) { continue }
+        $headingRole = switch ($group) {
+            'Conflicts' { 'err' }
+            'Staged'    { 'staged' }
+            'Untracked' { 'untracked' }
+            default     { 'label' }
+        }
+        _GxOut ''
+        _GxOut ('        ' + (_GxC $p[$headingRole] $group))
+        foreach ($entry in $groups[$group]) {
+            $code = switch ($group) {
+                'Conflicts' { $entry.XY }
+                'Staged'    { $entry.XY[0] }
+                'Untracked' { $entry.XY }
+                default     { $entry.XY[1] }
+            }
+            $role = $headingRole
+            if ($group -eq 'Unstaged') {
+                $role = switch ($code) {
+                    'D'     { 'deleted' }
+                    'A'     { 'created' }
+                    default { 'modified' }
+                }
+            }
+            _GxOut ('          ' + (_GxC $p[$role] ('{0,-2}  {1}' -f $code, $entry.Path)))
+        }
+    }
 }
 
 function _GxRemotes {
@@ -3425,9 +3482,8 @@ function _GxStatus {
     if ($parts.Count) {
         _GxRow $(if ($w.Unmerged) { 'fail' } else { 'warn' }) 'changes' ($parts -join ', ') -DisplayValue ($colouredParts -join ', ')
         $limit = if ($o.Detail -eq 'Full') { 10000 } else { 10 }
-        $sorted = @($w.Entries | Sort-Object { switch ($_.Kind) { 'unmerged' { 0 } 'change' { 1 } default { 2 } } })
-        foreach ($e in ($sorted | Select-Object -First $limit)) { _GxOut (_GxStatusEntryLine $e) }
-        if ($sorted.Count -gt $limit) { _GxLine "... and $($sorted.Count - $limit) more  (-Detail Full)" }
+        _GxStatusChanges -Entries $w.Entries -Limit $limit
+        if ($w.Entries.Count -gt $limit) { _GxLine "... and $($w.Entries.Count - $limit) more  (-Detail Full)" }
     } else { _GxRow 'ok' 'changes' 'working tree clean' }
 
     $st = _GxGit @('stash', 'list')
@@ -5065,12 +5121,18 @@ $script:GxConfigExample = @'
     "warn": 214,
     "err": 203,
     "dim": 244,
+    "hash": 214,
+    "mode": 141,
     "subject": 252,
     "body": 250,
+    "staged": 114,
+    "deleted": 203,
     "modified": 216,
+    "created": 81,
     "untracked": 151,
     "author": 117,
     "date": 109,
+    "kvBracket": 13, "kvKey": 12, "kvValue": 8, "kvType": 6, "kvInfo": 7, "kvWarn": 3, "kvError": 1,
     "menu": {
       "title": {
         "color": 183,
@@ -6011,10 +6073,15 @@ function _GxSemver {
 #endregion
 
 #region Help rendering
-function _GxHelpGroupHeader {
+function _GxEmitHelpGroup {
     param([string]$Text)
     $title = (Get-Culture).TextInfo.ToTitleCase($Text)
-    return (_GxC $script:GxConfig.Palette.dim '░░░▌ ') + (_GxC $script:GxConfig.Palette.label $title) + (_GxC $script:GxConfig.Palette.dim ' ░')
+    if ($null -ne $script:GxPanelBuffer -and $script:GxConfig.Tui.ShowBorder) {
+        $script:GxPanelBuffer.Add(@{ Divider = $title })
+    } else {
+        $p = $script:GxConfig.Palette
+        _GxEmit (' ' + (_GxC $p.dim '░░░▌ ') + (_GxC $p.label $title) + (_GxC $p.dim ' ░'))
+    }
 }
 
 function _GxModeOptionHint {
@@ -6049,7 +6116,7 @@ function _GxHelp {
     $terminalWidth = _GxTerminalWidth
     foreach ($g in $script:GxGroups) {
         _GxEmit ''
-        _GxEmit (' ' + (_GxHelpGroupHeader $g[1]))
+        _GxEmitHelpGroup $g[1]
         $modes = @($script:GxDocs.Keys | Where-Object { $script:GxDocs[$_].Group -eq $g[0] } | Sort-Object { $script:GxDocs[$_].Order })
         foreach ($m in $modes) {
             $summary = _GxClipText $script:GxDocs[$m].Summary ([Math]::Max(12, $terminalWidth - 13))
@@ -6062,7 +6129,7 @@ function _GxHelp {
         }
     }
     _GxEmit ''
-    _GxEmit (' ' + (_GxHelpGroupHeader 'everywhere'))
+    _GxEmitHelpGroup 'everywhere'
     foreach ($o in $script:GxCommon) { _GxEmit (Clap -Strings '  ', (_GxC $p.mode $o[0]), $o[1] -Width 0, 10, 0 -Separator ' ') }
     _GxEmit ''
     _GxEmit (' ' + (& $lab 'env') + '   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR')

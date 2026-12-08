@@ -34,6 +34,11 @@ All notable changes to `gx` are recorded in this file.
 - `gx config reload` rereads the file and recognises existing log and status palette settings, including configurations using the `pallete` spelling.
 - Interactive `gx log` wraps full lines inside the frame and honours Git's pager settings.
 
+### Changed
+
+- `gx status` groups staged, unstaged, untracked, and conflicted paths, with configurable colours for file states and config labels.
+- Interactive help joins its section headings to the panel border with matching divider glyphs and colours.
+
 ## 0.1.0
 
 ### Added

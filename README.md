@@ -261,6 +261,8 @@ Every mode also accepts the common options:
 
 Branch, ahead/behind, changes, stash, in-progress state, remotes and auth.
 
+File changes are grouped under **Staged**, **Unstaged**, **Untracked**, and **Conflicts** when present. A file with staged and unstaged edits appears in both groups. Staged changes, including deletions, are green. Unstaged deletions are red, modifications are orange, and new files are cyan. Set `palette.staged`, `palette.deleted`, `palette.modified`, `palette.created`, or `palette.untracked` in your config to override those colours.
+
 ```powershell
 gx [status] [-Detail Full]
 ```
@@ -1172,7 +1174,7 @@ This setting affects `gx semver`; it does not rename tags or change `gx tag`.
 | `traceLog`                                | file that `-CommandTrace` appends to (same as `$env:GX_TRACE_LOG`)                                                             |
 | `gitignore`                               | `default` templates for `gx init`, and your own `templates`                                                                    |
 | `recommended`                             | the global git settings `gx doctor -Fix` applies (only where unset)                                                            |
-| `palette`                                 | 256-colour codes for ordinary output (`label ok warn err dim mode hash subject body author date modified untracked`); `menu` contains live-menu colour and emphasis roles (see below) |
+| `palette`                                 | xterm-256 colour codes (0–255) for general output, log, status, and config labels; `menu` contains live-menu colour and emphasis roles (see below) |
 | `tui`                                     | all interactive GX panels: `enabled`, `showBorder`, border style, padding, sizing, title alignment, palette roles, and chrome `gradient` |
 
 The file-status and log accents can be overridden independently: `palette.modified` defaults to `216`
