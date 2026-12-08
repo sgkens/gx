@@ -37,6 +37,7 @@
         - [`gx mirror`](#gx-mirror)
         - [`gx ignore`](#gx-ignore)
         - [`gx config`](#gx-config)
+        - [`gx gitconfig`](#gx-gitconfig)
     - [diagnose](#diagnose)
         - [`gx check`](#gx-check)
         - [`gx doctor`](#gx-doctor)
@@ -808,6 +809,21 @@ gx config -Create
 ```
 
 > The file overlays the defaults at the top of gx.ps1. Use `gx config reload` to reread edits in the current PowerShell session. The `pallete` spelling is accepted for existing files. Use `palette` in new files.
+
+#### `gx gitconfig`
+
+Read or edit Git settings at repository or user scope. `-Scope Local` is the default. `set` replaces the key's values, `add` appends a value, and `unset` removes all values for the key. Use `-DryRun` to preview a change.
+
+```powershell
+gx gitconfig list -Scope Global
+gx gitconfig get user.email -Scope Local -Json
+gx gitconfig set pull.ff -Value only -Scope Local
+gx gitconfig add safe.directory -Value /path/to/repo -Scope Global
+gx gitconfig unset pull.ff -Scope Local
+gx gitconfig export -Scope Local -File repo-settings.ps1
+```
+
+`export` emits a replayable PowerShell script and can also write it to `-File`. It preserves repeated values and omits credential helpers, authorization headers, and recognised secrets unless you pass `-IncludeSensitive`. List and get redact those values by default.
 
 ### diagnose
 

@@ -778,6 +778,43 @@ Describe 'gx' {
         }
     }
 
+    Describe 'Git config administration' {
+        It 'reads and changes only the requested scope and supports a dry run' {
+            New-TestRepo 'gitconfig-scoped' -Commit | Out-Null
+            (gx gitconfig set gxTest.setting -Value 'global' -Scope Global -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig set gxTest.setting -Value 'local' -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig set gxTest.setting -Value 'preview' -Scope Global -DryRun -PassThru -Quiet).Ok | Should -BeTrue
+            (gx gitconfig get gxTest.setting -Scope Local -Quiet -PassThru).Data.gitconfig.Entries.Value | Should -Be 'local'
+            (gx gitconfig get gxTest.setting -Scope Global -Quiet -PassThru).Data.gitconfig.Entries.Value | Should -Be 'global'
+            (gx gitconfig unset gxTest.setting -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig get gxTest.setting -Quiet -PassThru).Ok | Should -BeFalse
+            (gx gitconfig get gxTest.setting -Scope Global -Quiet -PassThru).Data.gitconfig.Entries.Value | Should -Be 'global'
+        }
+        It 'exports repeated, quoted and multiline values as replayable PowerShell' {
+            New-TestRepo 'gitconfig-source' -Commit | Out-Null
+            $value = "quote 'and`nline two'"
+            (gx gitconfig set gxTest.repeat -Value 'first' -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig add gxTest.repeat -Value $value -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig set gxTest.empty -Value '' -Quiet -PassThru).Ok | Should -BeTrue
+            $file = Join-Path $script:Sandbox 'gitconfig-export.ps1'
+            (gx gitconfig export -File $file -Quiet -PassThru).Ok | Should -BeTrue
+            (gx gitconfig export -File $file -Quiet -PassThru).Ok | Should -BeFalse
+            New-TestRepo 'gitconfig-target' -Commit | Out-Null
+            & $file
+            $entries = (gx gitconfig get gxTest.repeat -Quiet -PassThru).Data.gitconfig.Entries
+            @($entries.Value) | Should -Be @('first', $value)
+            (gx gitconfig get gxTest.empty -Quiet -PassThru).Data.gitconfig.Entries[0].Value | Should -Be ''
+        }
+        It 'redacts credentials in reads and omits them from an export by default' {
+            New-TestRepo 'gitconfig-secret' -Commit | Out-Null
+            git config --local http.extraheader 'Authorization: Bearer synthetic-secret'
+            $result = gx gitconfig list -Quiet -PassThru
+            ($result.Data.gitconfig.Entries | Where-Object Key -eq 'http.extraheader').Value | Should -Be '[redacted]'
+            (gx gitconfig export -Quiet) | Should -Not -Match 'extraheader|synthetic-secret'
+            (gx gitconfig export -Quiet -IncludeSensitive) | Should -Match 'synthetic-secret'
+        }
+    }
+
     Describe 'init and scaffolds' {
         It 'creates a repo with a default .gitignore that covers secrets' {
             $d = Join-Path $script:Sandbox 'work/i-basic'; New-Item -ItemType Directory $d | Out-Null; Set-Location $d

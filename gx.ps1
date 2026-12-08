@@ -60,7 +60,7 @@ param(
     [Parameter(Position = 0)]
     [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                  'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                 'Check', 'Doctor', 'Sweep', 'Semver', 'Help')]
+                 'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Help')]
     [string]$Mode,
 
     [Parameter(Position = 1, ValueFromRemainingArguments)]
@@ -150,6 +150,9 @@ param(
     [string]$Delete,
     [switch]$Print,
     [switch]$List,
+    [string]$Key,
+    [AllowEmptyString()][string]$Value,
+    [switch]$IncludeSensitive,
 
     [switch]$Fix,
     [int]$Depth = -1,
@@ -4743,7 +4746,12 @@ Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterN
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Server    -ScriptBlock { param($c, $p, $w) _GxCompleteServer $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName User      -ScriptBlock { param($c, $p, $w) _GxCompleteUser $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName TokenVar  -ScriptBlock { param($c, $p, $w) _GxCompleteTokenVar $w }
-Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Scope     -ScriptBlock { param($c, $p, $w) _GxCompleteScope $w }
+Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Scope     -ScriptBlock {
+    param($c, $p, $w, $ast, $fake)
+    if ($fake['Mode'] -eq 'gitconfig' -or ($ast.CommandElements.Count -gt 1 -and $ast.CommandElements[1].Value -eq 'gitconfig')) {
+        'Local', 'Global' | Where-Object { $_ -like "$w*" } | ForEach-Object { _GxCR $_ }
+    } else { _GxCompleteScope $w }
+}
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Author    -ScriptBlock { param($c, $p, $w) _GxCompleteAuthor $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Since     -ScriptBlock { param($c, $p, $w) _GxCompleteDate $w }
 Register-ArgumentCompleter -CommandName $script:GxCompletionCommands -ParameterName Until     -ScriptBlock { param($c, $p, $w) _GxCompleteDate $w }
@@ -5818,6 +5826,121 @@ function _GxConfigMode {
 }
 #endregion
 
+#region Git config administration
+function _GxWriteOutputFile {
+    param([string]$Path, [string]$Text, [bool]$Force)
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ($Force) { _GxWriteText $path $Text; return }
+    $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
+function _GxReadGitConfig {
+    param([string]$ScopeFlag)
+    $start = [System.Diagnostics.ProcessStartInfo]::new((Get-Command git -CommandType Application | Select-Object -First 1).Source)
+    $start.WorkingDirectory = (Get-Location).ProviderPath
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    foreach ($part in 'config', $ScopeFlag, '--no-includes', '--null', '--list') { $start.ArgumentList.Add($part) }
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $raw = $stdout.GetAwaiter().GetResult()
+        [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw "git config exited $($process.ExitCode) reading $ScopeFlag" }
+    } finally { $process.Dispose() }
+    foreach ($record in $raw.Split([char]0)) {
+        if (-not $record) { continue }
+        $pair = $record.Split("`n", 2)
+        [pscustomobject]@{ Key = $pair[0]; Value = if ($pair.Count -gt 1) { $pair[1] } else { $null } }
+    }
+}
+
+function _GxGitConfigMode {
+    param([hashtable]$o)
+    $action = (_GxFirst $o.Action 'list').ToLowerInvariant()
+    $scope = (_GxFirst $o.Scope 'local').ToLowerInvariant()
+    $key = _GxFirst $o.Key $o.PositionalKey
+    _GxHeader 'gitconfig' $scope
+    if ($scope -notin 'local', 'global') { _GxRow 'fail' 'scope' 'use -Scope Local or -Scope Global'; return }
+    if ($action -notin 'list', 'get', 'set', 'add', 'unset', 'export') {
+        _GxRow 'fail' 'gitconfig' 'use list, get, set, add, unset, or export'
+        return
+    }
+    if ($action -in 'get', 'set', 'add', 'unset' -and $key -notmatch '^[A-Za-z][A-Za-z0-9-]*\.[^\r\n\x00]*[A-Za-z0-9-]$') {
+        _GxRow 'fail' 'key' 'supply a Git config key such as user.name'
+        return
+    }
+    if ($action -in 'set', 'add' -and -not $o.ValueBound) {
+        _GxRow 'fail' 'value' 'supply -Value (use an empty string to store an empty value)'
+        return
+    }
+    $scopeFlag = "--$scope"
+    if ($action -in 'set', 'add', 'unset') {
+        if ($script:GxDry) { _GxRow 'dry' $action $key; return }
+        $operation = @{ set = '--replace-all'; add = '--add'; unset = '--unset-all' }[$action]
+        $gitArgs = @('config', $scopeFlag, $operation, '--', $key)
+        if ($action -ne 'unset') { $gitArgs += [string]$o.Value }
+        $PSNativeCommandUseErrorActionPreference = $false
+        & git @gitArgs 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { _GxRow 'ok' $action $key }
+        elseif ($action -eq 'unset' -and $LASTEXITCODE -eq 5) { _GxRow 'info' 'unset' "$key was already absent" }
+        else { _GxRow 'fail' $action "git config exited $LASTEXITCODE for $key" }
+        return
+    }
+    try {
+        $entries = @(_GxReadGitConfig $scopeFlag)
+        if ($action -eq 'get') {
+            $parts = $key.Split('.')
+            $parts[0] = $parts[0].ToLowerInvariant()
+            $parts[-1] = $parts[-1].ToLowerInvariant()
+            $entries = @($entries | Where-Object Key -ceq ($parts -join '.'))
+            if (-not $entries.Count) { _GxRow 'fail' 'key' "$key is unset in $scope"; return }
+        }
+        $display = [System.Collections.Generic.List[object]]::new()
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $entries) {
+            $maskedKey = _GxMask $entry.Key
+            $maskedValue = _GxMask $entry.Value
+            $secret = $entry.Key -match '(?i)(^credential\..*helper$|(?:^|[.\-_])(?:extraheader|(?:access|oauth|private)?token|api[-_]?key|password|secret)$)' -or
+                      $maskedKey -cne $entry.Key -or ($null -ne $entry.Value -and $maskedValue -cne $entry.Value)
+            if ($action -eq 'export') {
+                if ($secret -and -not $o.IncludeSensitive) { continue }
+                $operation = if ($seen.Add($entry.Key)) { '--replace-all' } else { '--add' }
+                $quotedKey = "'" + $entry.Key.Replace("'", "''") + "'"
+                $quotedValue = "'" + ([string]($entry.Value ?? 'true')).Replace("'", "''") + "'"
+                $lines.Add("git config $scopeFlag $operation -- $quotedKey $quotedValue")
+                $lines.Add('if ($LASTEXITCODE -ne 0) { throw "git config failed (exit $LASTEXITCODE)" }')
+            } else {
+                $shown = if ($secret -and -not $o.IncludeSensitive) { '[redacted]' } else { $entry.Value }
+                $shownKey = if ($o.IncludeSensitive) { $entry.Key } else { $maskedKey }
+                $display.Add([pscustomobject]@{ Key = $shownKey; Value = $shown })
+                _GxRow 'info' $shownKey $shown
+            }
+        }
+        if ($action -ne 'export') {
+            $script:GxData['gitconfig'] = @{ Scope = $scope; Entries = $display.ToArray() }
+            return
+        }
+        $text = "# GX Git config ($scope)`n" + ($lines -join "`n") + "`n"
+        $script:GxData['gitconfig'] = @{ Scope = $scope; Script = $text; File = $o.File }
+        if ($o.File -and -not $script:GxDry) {
+            _GxWriteOutputFile $o.File $text $o.Force
+            _GxRow 'ok' 'export' $o.File
+        } elseif ($o.File) { _GxRow 'dry' 'export' $o.File }
+        elseif (-not ($script:GxPassThru -or $o.Json)) { $text }
+    } catch { _GxRow 'fail' 'gitconfig' $_.Exception.Message }
+}
+#endregion
+
 #region Banner and help reference data
 $script:GxGlyph = @{
     g = @('.####', '#...#', '#...#', '#...#', '.####', '....#', '.###.')
@@ -6058,6 +6181,16 @@ $script:GxDocs = @{
         Examples = @('gx config', 'gx config -Create', 'gx config -Reload', 'gx config reload')
         Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.',
                      'The tui object configures every interactive GX panel; gradients affect border chrome, not command content.') }
+    gitconfig = @{ Group = 'repo'; Order = 7
+        Summary = 'read, change, or export scoped Git settings'
+        Usage = @('gx gitconfig [list|get|set|add|unset|export] [key] [-Scope Local|Global]')
+        Options = @(@('-Scope scope', 'Local by default, or Global'),
+                    @('-Key key / -Value value', 'select a key and supply a value for set or add'),
+                    @('-File path', 'save export as a PowerShell script'),
+                    @('-IncludeSensitive', 'show or export sensitive settings explicitly'),
+                    @('-Force / -DryRun', 'replace an existing export or preview a change'))
+        Examples = @('gx gitconfig list -Scope Global', 'gx gitconfig set pull.ff -Value only', 'gx gitconfig export -Scope Global -File git-settings.ps1')
+        Notes = @('Set replaces existing values, add appends, and unset removes all values for the key.') }
     check = @{ Group = 'diagnose'; Order = 1
         Summary  = 'does the token work, and does the repo exist? (git ls-remote, no API)'
         Usage    = @('gx check [-Remote r]')
@@ -6355,7 +6488,7 @@ function gx {
         [Parameter(Position = 0)]
         [ValidateSet('Status', 'Setup', 'Init', 'Clone', 'Mirror', 'Add', 'Commit', 'Push', 'Pull', 'Sync',
                      'Branch', 'Switch', 'Rebase', 'Stage', 'Unstage', 'Undo', 'Tag', 'Log', 'Diff', 'Open', 'Ignore', 'Config',
-                     'Check', 'Doctor', 'Sweep', 'Semver', 'Help')]
+                     'Check', 'Doctor', 'Sweep', 'Semver', 'Gitconfig', 'Help')]
         [string]$Mode,
 
         # Remaining words: Add = paths | Commit = the message (no quotes needed) | Log/Diff = paths | Clone = repo | Mirror = url
@@ -6454,6 +6587,9 @@ function gx {
         [string]$Delete,
         [switch]$Print,
         [switch]$List,
+        [string]$Key,
+        [AllowEmptyString()][string]$Value,
+        [switch]$IncludeSensitive,
 
         # doctor / sweep
         [switch]$Fix,
@@ -6618,6 +6754,13 @@ function gx {
                         _GxRow 'fail' 'config' 'Edit providers.<provider>.tokenVar in the config file. -TokenVar applies to repository commands.'
                     } else {
                         _GxConfigMode @{ Create = [bool]$Create; Force = [bool]$Force }
+                    }
+                }
+                'Gitconfig' {
+                    _GxGitConfigMode @{
+                        Action = $first; PositionalKey = $words[1]; Scope = $Scope; Key = $Key; Value = $Value
+                        ValueBound = $PSBoundParameters.ContainsKey('Value'); File = $File
+                        IncludeSensitive = [bool]$IncludeSensitive; Force = [bool]$Force
                     }
                 }
                 'Check'  { _GxCheck @{ Remote = $Remote } }
