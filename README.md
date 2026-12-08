@@ -584,7 +584,7 @@ gx tag v2.0.0 -Message "The big one" -Push
 
 #### `gx log`
 
-Graph log with coloured hashes, refs and subjects, soft cyan authors and muted teal dates. Full detail adds indented message bodies with a separate colour. Interactive output is collected into the same command panel used by every GX mode, without replacing Git's semantic colours.
+Graph log with coloured hashes, refs and subjects, soft cyan authors and muted teal dates. Full detail adds indented message bodies with a separate colour. In an interactive terminal, the command panel precedes Git's output; Git handles the pager and displays the full log.
 
 ```powershell
 gx log [paths] [options]
@@ -1214,7 +1214,7 @@ Run `gx config -Reload` after editing. The effective menu styles are available i
 `(gx config -Quiet -PassThru).Data.config.MenuPalette`. `NO_COLOR` disables
 colour, bold and italic styling together; selection data and labels stay plain.
 
-All interactive human-facing GX modes use one command-scoped panel. TUI defaults are a rounded border, one cell of padding, terminal width capped at 120 columns, a left-aligned title, and a horizontal cyan-to-magenta border gradient. `width: 0` follows the terminal and `maxWidth: 0` removes the cap. `borderStyle` accepts `Rounded`, `Thin`, or `Double`; palette roles accept any configured palette key or `none`. Redirected, `-Quiet`, `-Json`, and `-PassThru` output remains unframed.
+Interactive GX messages use command-scoped panels. Native Git output streams between panels. TUI defaults are a rounded border, one cell of padding, terminal width capped at 120 columns, a left-aligned title, and a horizontal cyan-to-magenta border gradient. `width: 0` follows the terminal and `maxWidth: 0` removes the cap. `borderStyle` accepts `Rounded`, `Thin`, or `Double`; palette roles accept any configured palette key or `none`. Redirected, `-Quiet`, `-Json`, and `-PassThru` output remains unframed.
 
 The nested `gradient` object exposes `enabled`, `mode` (`Horizontal`, `Vertical`, `PerToken`), `start`/`end` RGB triples, and `colorMode` (`Auto`, `TrueColor`, `Xterm256`). It is restricted to panel chrome; status levels, Git log decoration and diff syntax retain their established colours. `Auto` uses truecolor only when the terminal advertises it and otherwise maps the gradient to xterm-256. `NO_COLOR` disables gradient and palette escapes. Invalid values are reported by `gx config` and retain their defaults.
 
@@ -1305,7 +1305,7 @@ Stated plainly, so you know what has and has not been exercised:
 - With `gx commit -Tracked`, the size guard measures files in the working tree. If a Git clean filter can expand a file, stage it first and run `gx commit` so the guard measures the resulting Git blob.
 - `gx sweep` runs repos one after another; on hundreds of repos it takes a while (`status` makes about 15 git calls and `doctor`
   about 20 - measured, not yet optimised).
-- `log` and `diff` preserve Git's native output contract when panels are disabled or output is non-interactive; neither supports `-Json`.
+- `log` and `diff` stream native Git output with or without panels. Use `-NoPager` to bypass Git's pager.
 - CI currently exercises Linux. Windows and macOS behavior still needs runners before claiming full cross-platform verification.
 
 ## Repository layout

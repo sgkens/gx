@@ -1765,22 +1765,32 @@ Describe 'gx' {
             $o | Should -Match 'alpha thing'
             $o | Should -Match 'Beta thing'
         }
-        It 'renders interactive log output as one titled rounded panel' {
+        It 'frames interactive log metadata and preserves full commit lines on the output stream' {
             Mock _GxUseTuiPanel { $true }
-            $script:GxColorOn = $false
-            $o = ((& { gx log -NoPager -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
-            $o | Should -Match '(?m)^╭─ gx log\s+▸\s+main ─+╮$'
-            $o | Should -Match '(?m)^│ .*Merge side.*│$'
-            $o | Should -Match '(?m)^╰─+╯$'
+            $subject = ('long-' * 40) + 'log-line-end'
+            Add-Commit 'long.txt' 'text' $subject
+            $output = @(& { gx log -NoPager -Count 1 } 6>&1)
+            $panel = ($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $panel | Should -Match '(?m)^╭─ gx log\s+▸\s+main ─+╮$'
+            $panel | Should -Match '(?m)^╰─+╯$'
+            $panel | Should -Not -Match 'log-line-end'
+            ($output | Where-Object { $_ -is [string] }) -join "`n" | Should -Match ([regex]::Escape($subject))
         }
-        It 'preserves the original Git log palette inside the panel' {
+        It 'preserves native Git log colours in an interactive session' {
             Mock _GxUseTuiPanel { $true }
             Mock _GxUseColor { $true }
             $script:GxConfig.Tui.Gradient.ColorMode = 'TrueColor'
-            $o = ((& { gx log -NoPager -Count 1 } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
-            $o | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.hash)m"
-            $commitLine = @($o -split "`n" | Where-Object { $_ -match 'Merge side' })[0]
+            $output = @(& { gx log -NoPager -Count 1 } 6>&1)
+            $commitLine = $output | Where-Object { $_ -is [string] -and $_ -match 'Merge side' }
+            $commitLine | Should -Match "$([char]27)\[38;5;$($script:GxConfig.Palette.hash)m"
             $commitLine | Should -Not -Match "$([char]27)\[38;2;"
+        }
+        It 'preserves full diff lines on the output stream with panels enabled' {
+            Mock _GxUseTuiPanel { $true }
+            $line = ('diff-' * 40) + 'diff-line-end'
+            Add-Content a.txt $line
+            $output = @(& { gx diff -NoPager } 6>&1)
+            ($output | Where-Object { $_ -is [string] }) -join "`n" | Should -Match ([regex]::Escape("+$line"))
         }
         It '-Grep filters case-insensitively' {
             $o = gx log -Quiet -NoPager -Grep 'beta' | Out-String

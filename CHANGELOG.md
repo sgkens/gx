@@ -26,7 +26,7 @@ All notable changes to `gx` are recorded in this file.
 - Safe standalone `gx rebase [base]` workflows with default-branch resolution, autostash, interactive todo editing, ref updates, dry-run previews, structured output, and guided continue/skip/abort conflict recovery.
 - First-class `gx stage` and `gx unstage` workflows with literal path handling, tracked/all/intent-to-add modes, interactive patch selection, unborn-branch safety, dry-run previews, and structured index summaries.
 - Manifest-derived help version and prerelease metadata, token-aware banner coloring, and italic moon-delimited option hints.
-- Rounded, titled panels across every interactive GX mode, with preserved Git log/diff colours, ANSI-aware clipping, chrome-only tokenizer gradients, xterm-256 fallback, and validated `tui` JSON settings.
+- Rounded, titled panels across every interactive GX mode, with native Git log and diff output, ANSI-aware clipping of panel text, chrome-only tokenizer gradients, xterm-256 fallback, and validated `tui` JSON settings.
 
 ## 0.1.0
 

@@ -2011,11 +2011,14 @@ function _GxEmit {
 }
 
 function _GxFlushPanel {
+    param([switch]$IncludeEmpty)
     if ($null -eq $script:GxPanelBuffer) { return }
     $content = $script:GxPanelBuffer.ToArray()
     $title = $script:GxPanelTitle
     $script:GxPanelBuffer = $null
-    _GxWritePanel -Title $title -Content $content -Gradient
+    if ($IncludeEmpty -or $content.Count) {
+        _GxWritePanel -Title $title -Content $content -Gradient
+    }
 }
 
 function _GxTerminalWidth {
@@ -2220,7 +2223,7 @@ function _GxGitOutputLine {
 
 function _GxGit {
     # Captured git call. -Mutating calls are printed instead of run under -DryRun.
-    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines, [switch]$PreserveAnsi)
+    param([string[]]$ArgList, [switch]$Mutating, [string]$Activity, [string[]]$InputLines)
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false     # we read exit codes ourselves
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
@@ -2269,15 +2272,7 @@ function _GxGit {
         $code = $LASTEXITCODE
     }
     $sw.Stop()
-    $lines = @($raw | ForEach-Object {
-        if ($PreserveAnsi) {
-            $t = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
-            if ($t.Contains("`r")) { $t = ($t -split "`r" | Where-Object { $_ } | Select-Object -Last 1) }
-            if ($null -eq $t) { '' } else { $t -replace '\x1b\[[0-9;?]*K', '' }
-        } else {
-            _GxGitOutputLine $_
-        }
-    })
+    $lines = @($raw | ForEach-Object { _GxGitOutputLine $_ })
     if ($script:GxTrace) { _GxTrace $ArgList $(if ($Mutating) { 'write' } else { 'read' }) $code $sw.ElapsedMilliseconds $lines }
     return [pscustomobject]@{ Ok = ($code -eq 0); Code = $code; Lines = $lines; Text = ($lines -join "`n") }
 }
@@ -2287,7 +2282,7 @@ function _GxGitLive {
     param([string[]]$ArgList)
     $resumePanel = $null -ne $script:GxPanelBuffer
     $panelTitle = $script:GxPanelTitle
-    if ($resumePanel) { _GxFlushPanel }
+    if ($resumePanel) { _GxFlushPanel -IncludeEmpty }
     $pre = if ($script:GxDir) { @('-C', $script:GxDir) } else { @() }
     _GxDebugCommand (@($pre) + $ArgList)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -4585,7 +4580,6 @@ function _GxLog {
     param([hashtable]$o)
     $curBr = _GxCurrentBranch
     $scope = $(if ($o.All) { 'all refs' } elseif ($o.Branch) { $o.Branch } elseif ($curBr) { $curBr } else { '(detached)' })
-    $panel = $null -ne $script:GxPanelBuffer
     _GxHeader 'log' $scope
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
 
@@ -4628,14 +4622,7 @@ function _GxLog {
     if ($paths.Count -eq 1)    { $a += @('--follow', '--', $paths[0]) }     # --follow: single file, graph omitted
     elseif ($paths.Count -gt 1) { $a += '--graph'; $a += '--'; $a += $paths }
     else                        { $a += '--graph' }
-    if ($panel) {
-        $r = _GxGit $a -PreserveAnsi
-        if (-not $r.Ok) { $script:GxOk = $false }
-        $lines = if ($r.Lines.Count) { $r.Lines } elseif ($r.Ok) { @('(no commits matched)') } else { @('git log failed') }
-        foreach ($line in $lines) { _GxEmit $line }
-    } else {
-        _GxGitLive $a
-    }
+    _GxGitLive $a
 }
 #endregion
 
@@ -4683,13 +4670,7 @@ function _GxDiff {
     $paths = @($o.Paths | Where-Object { $_ })
     if ($paths.Count) { $a += '--'; $a += $paths; $desc += "  file: $($paths -join ', ')" }
     _GxRow 'info' 'comparing' $desc
-    if ($null -ne $script:GxPanelBuffer) {
-        $r = _GxGit $a -PreserveAnsi
-        if (-not $r.Ok) { $script:GxOk = $false }
-        foreach ($line in $r.Lines) { _GxEmit $line }
-    } else {
-        _GxGitLive $a
-    }
+    _GxGitLive $a
     if ($wt) {
         # git diff never shows brand-new untracked files: list them so they are not forgotten
         $ua = @('ls-files', '--others', '--exclude-standard')
