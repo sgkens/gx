@@ -26,7 +26,9 @@ function groupItems(group: string) {
 export default defineConfig({
   title: 'Git Executor (GX)',
   description: 'Personal Git quality-of-life CLI for PowerShell 7.3+ with TUI panels, secrets guard, Conventional Commits, hosted issues, and release automation.',
+  head: [['link', { rel: 'icon', href: '/gx.svg' }]],
   themeConfig: {
+    logo: '/gx.svg',
     search: {
       provider: 'local',
     },

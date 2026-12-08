@@ -5,6 +5,9 @@ hero:
   name: Git Executor (GX)
   text: Personal Git QOL CLI
   tagline: TUI panels, secrets guardrails, Conventional Commits, hosted issues/MRs, and release automation for PowerShell 7.3+.
+  image:
+    src: /gx.svg
+    alt: GX Logo
   actions:
     - theme: brand
       text: Getting Started

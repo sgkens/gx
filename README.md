@@ -1,4 +1,4 @@
-![gx Banner](https://bucket.s3.silvercottage.dev/logos/gx/gx-banner.png)
+![gx Logo](./gx.svg)
 
 [![gitlab-license](https://img.shields.io/gitlab/license/sgkens/gx?style=flat-square&logo=gitlab&labelColor=%23000080&color=%230087ff&logoColor=%23ffffff)](https://gitlab.com/sgkens/gx)
 
