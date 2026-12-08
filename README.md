@@ -686,16 +686,19 @@ gx setup [-Name repo] [-Namespace ns] [-Push] [options]
 | `-TokenStorage`              | Env (default: clean url + helper) \| Url (plaintext, opt-in) \| Manager (your credential manager) |
 | `-PushUrl url`               | separate push url; HTTP credentials require explicit `-TokenStorage Url`                          |
 | `-Push`                      | push -u afterwards                                                                                |
-| `-Force`                     | allow repointing a remote to a different host or repo                                             |
+| `-Force`                     | replace the selected remote's fetch and push defaults when changing host or repo                  |
 
 ```powershell
 gx setup
 gx setup -Push
+gx setup -OriginType github -Force -Push
 gx setup -Remote upstream -Namespace other -Name tool
 gx setup -TokenStorage Url
 ```
 
 > Migrates a remote that still has user:token@ in its URL. Fills user.name/email from the config identity when the repo has none.
+
+An explicit `-OriginType` chooses that provider's host when switching providers. Use `-Server` for an explicit host. On a forced switch, fetch and push go to the new repository unless you supply a separate `-PushUrl`. Setup gives an untracked branch an upstream on the selected remote, and `-Push` publishes the branch through a regular Git push.
 
 #### `gx init`
 

@@ -497,6 +497,36 @@ Describe 'gx' {
     }
 
     Describe 'setup' {
+        It 'configures an unborn branch for a plain Git push and subsequent pull' {
+            [void](New-Remote 's-first-push')
+            New-TestRepo 's-first-push' | Out-Null
+            (gx setup -Quiet -PassThru).Ok | Should -BeTrue
+            (git config branch.main.remote) | Should -Be 'origin'
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+            (git config remote.origin.fetch) | Should -Be '+refs/heads/*:refs/remotes/origin/*'
+            Add-Commit 'initial.txt' 'new' 'chore: first commit'
+            git -c push.autoSetupRemote=false push -q
+            $LASTEXITCODE | Should -Be 0
+            git pull -q --ff-only
+            $LASTEXITCODE | Should -Be 0
+        }
+        It 'configures a custom host with manager authentication and no token variable' {
+            $url = 'https://git.example.org/sgkens/s-manager-custom.git'
+            [void](New-Remote 's-manager-custom' $url)
+            New-TestRepo 's-manager-custom' -Commit | Out-Null
+            $r = gx setup -OriginType custom -Server git.example.org -TokenStorage Manager -Push -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            (git config remote.origin.url) | Should -Be $url
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be 'origin/main'
+        }
+        It 'retains usable config when the first push fails' {
+            New-TestRepo 's-initial-refusal' -Commit | Out-Null
+            Mock _GxDoPush { _GxRow 'fail' 'push' 'rejected by test remote'; $false }
+            $result = gx setup -Push -Quiet -PassThru
+            $result.Ok | Should -BeFalse
+            (git config branch.main.remote) | Should -Be 'origin'
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+        }
         It 'writes a clean url, a helper, and no token' {
             New-TestRepo 's-clean' -Commit | Out-Null
             $r = gx setup -Name s-clean -PassThru -Quiet
@@ -579,6 +609,72 @@ Describe 'gx' {
             (git config --local --get remote.origin.url) | Should -Match 's-guard'
             (gx setup -Name other -Force -PassThru -Quiet).Ok | Should -BeTrue
             (git config --local --get remote.origin.url) | Should -Match 'other'
+        }
+        It 'migrates a GitLab checkout to GitHub with clean fetch, push, and upstream routing' {
+            [void](New-Remote 's-migrate-gh' 'https://github.com/sgkens/s-migrate-provider.git')
+            New-Linked 's-migrate-provider' | Out-Null
+            git config protocol.https.allow never
+            git remote add legacy 'https://gitlab.com/sgkens/s-migrate-provider.git'
+            git config --add remote.origin.url 'https://gitlab.com/sgkens/old-fetch.git'
+            git config --replace-all remote.origin.fetch '+refs/heads/main:refs/remotes/origin/main'
+            git config --add remote.origin.pushurl 'https://gitlab.com/sgkens/s-migrate-provider.git'
+            git config --add remote.origin.pushurl 'https://gitlab.com/sgkens/old-push.git'
+            git config remote.origin.push refs/heads/main:refs/heads/old
+            git config remote.origin.mirror true
+            git config branch.main.pushRemote legacy
+            git config remote.pushDefault legacy
+
+            $before = LocalCfg
+            (gx setup -OriginType github -Quiet -PassThru).Ok | Should -BeFalse
+            (gx setup -OriginType github -Force -Push -DryRun -Quiet -PassThru).Ok | Should -BeTrue
+            LocalCfg | Should -Be $before
+
+            $local = (Get-Location).Path
+            $github = Join-Path $script:Sandbox 'remotes/s-migrate-gh.git'
+            $gitlab = Join-Path $script:Sandbox 'remotes/s-migrate-provider.git'
+            $r = gx setup -OriginType github -Force -Push -Quiet -PassThru
+            $r.Ok | Should -BeTrue -Because (($r.Rows | Where-Object Level -in 'fail', 'detail').Value -join ' ')
+            (Row $r 'token').Value | Should -Match 'GITHUB_API_KEY'
+            @(git config --local --get-all remote.origin.url) | Should -Be @('https://github.com/sgkens/s-migrate-provider.git')
+            (git config --local --get-all remote.origin.fetch) | Should -Be '+refs/heads/*:refs/remotes/origin/*'
+            foreach ($key in 'pushurl', 'push', 'mirror') { (git config --local --get-all "remote.origin.$key") | Should -BeNullOrEmpty }
+            (git config branch.main.remote) | Should -Be 'origin'
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+            (git config branch.main.pushRemote) | Should -Be 'origin'
+            (git rev-parse --abbrev-ref '@{u}') | Should -Be 'origin/main'
+            (git -C $github rev-parse main) | Should -Be (git rev-parse HEAD)
+            (git -C $github for-each-ref --format='%(refname)') | Should -Be 'refs/heads/main'
+
+            $peer = Join-Path $script:Sandbox 'migration-peer'
+            git clone -q $github $peer
+            Set-Location $peer
+            Add-Commit 'from-github.txt' 'new' 'fix: GitHub update'
+            git push -q
+            Set-Location $local
+            git update-ref -d refs/remotes/origin/main
+            (gx pull -Quiet -PassThru).Ok | Should -BeTrue
+            Test-Path from-github.txt | Should -BeTrue
+            Add-Commit 'to-github.txt' 'new' 'fix: next push'
+            git push -q
+            (git -C $github rev-parse main) | Should -Be (git rev-parse HEAD)
+            (git -C $gitlab rev-parse main) | Should -Not -Be (git rev-parse HEAD)
+        }
+        It 'infers an explicit server and retains a requested push URL across a migration' {
+            New-Linked 's-migrate-server' | Out-Null
+            $pushUrl = 'https://github.com/other/s-migrate-server.git'
+            $r = gx setup -Server github.com -PushUrl $pushUrl -Force -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            (Row $r 'token').Value | Should -Match 'GITHUB_API_KEY'
+            (git config --local --get remote.origin.url) | Should -Be 'https://github.com/sgkens/s-migrate-server.git'
+            (git config --local --get remote.origin.pushurl) | Should -Be $pushUrl
+            (git config branch.main.merge) | Should -Be 'refs/heads/main'
+        }
+        It 'installs the push provider helper when a separate HTTPS destination has its own token' {
+            New-TestRepo 's-split-helpers' -Commit | Out-Null
+            $r = gx setup -PushUrl 'https://github.com/sgkens/s-split-helpers.git' -Quiet -PassThru
+            $r.Ok | Should -BeTrue
+            _GxHelperVar 'gitlab.com' | Should -Be 'GITLAB_API_KEY'
+            _GxHelperVar 'github.com' | Should -Be 'GITHUB_API_KEY'
         }
         It 'fails clearly when the token variable is unset (and only warns under -DryRun)' {
             New-TestRepo 's-notok' -Commit | Out-Null

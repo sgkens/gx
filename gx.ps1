@@ -2445,7 +2445,7 @@ function _GxCurrentBranch {
 function _GxRemoteUrl {
     # Raw configured url. 'git remote get-url' expands url.<base>.insteadOf, which would hide what is really stored.
     param([string]$Remote)
-    $r = _GxGit @('config', '--get', "remote.$Remote.url")
+    $r = _GxGit @('config', '--get-all', "remote.$Remote.url")
     if ($r.Ok -and $r.Lines.Count) { return $r.Lines[0] }
     return $null
 }
@@ -2506,11 +2506,11 @@ function _GxParseUrl {
 #region Provider and credential setup helpers
 function _GxCheckParts {
     # Values end up in a URL and in a shell helper: validate strictly. Returns @(label, message) or $null.
-    param([string]$Server, [string]$TokenVar, [string]$User, [string]$Ns, [string]$Name)
+    param([string]$Server, [string]$TokenVar, [string]$User, [string]$Ns, [string]$Name, [switch]$NoToken)
     if (-not $Server)   { return @('server', 'unknown server - pass -Server host') }
-    if (-not $TokenVar) { return @('token var', 'pass -TokenVar for a custom provider') }
+    if (-not $TokenVar -and -not $NoToken) { return @('token var', 'pass -TokenVar for a custom provider') }
     if ($Server   -notmatch '^[A-Za-z0-9.-]+(:\d+)?$')                          { return @('server', "invalid: $Server") }
-    if ($TokenVar -notmatch '^[A-Za-z_][A-Za-z0-9_]*$')                         { return @('token var', "invalid: $TokenVar") }
+    if ($TokenVar -and $TokenVar -notmatch '^[A-Za-z_][A-Za-z0-9_]*$')           { return @('token var', "invalid: $TokenVar") }
     if ($User     -notmatch '^[A-Za-z0-9._-]+$')                                { return @('user', "invalid: $User") }
     if ($Ns       -notmatch '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')             { return @('namespace', "invalid: $Ns") }
     if ($Name     -notmatch '^[A-Za-z0-9._-]+$')                                { return @('repo name', "invalid: $Name  (pass -Name)") }
@@ -2531,6 +2531,7 @@ function _GxInferType {
 function _GxTokenGate {
     # Confirms the token env var exists for Env/Url storage. Under -DryRun it only warns.
     param([string]$TokenVar, [string]$Storage)
+    if ($Storage -eq 'Manager') { return [pscustomobject]@{ Ok = $true; Tok = $null } }
     $tok  = [Environment]::GetEnvironmentVariable($TokenVar)
     $need = $Storage -in 'Env', 'Url'
     if ($need -and -not $tok) {
@@ -2579,7 +2580,7 @@ function _GxSetHelper {
     # Host-scoped, local credential helper. Env: install; Url/Manager: remove ours. Returns $true on success.
     param([string]$Server, [string]$User, [string]$TokenVar, [string]$Storage)
     $key = "credential.https://$Server.helper"
-    [void](_GxGit @('config', '--local', '--unset-all', $key) -Mutating)     # exit 5 when absent: ignored
+    $existing = _GxGit @('config', '--local', '--get-all', $key)
     if ($Storage -eq 'Env') {
         $g1 = _GxGit @('config', '--local', '--add', $key, '') -Mutating     # empty entry resets inherited helpers (e.g. GCM)
         $g2 = _GxGit @('config', '--local', '--add', $key, (_GxHelperCmd $User $TokenVar)) -Mutating
@@ -2606,7 +2607,8 @@ function _GxSetup {
     if ($remote -notmatch '^[A-Za-z0-9._-]+$') { _GxHeader 'setup'; _GxRow 'fail' 'remote' "invalid remote name: $remote"; return }
 
     # ---- existing remote -------------------------------------------------
-    $exRaw = _GxRemoteUrl $remote
+    $configuredUrls = (_GxGit @('config', '--get-all', "remote.$remote.url")).Lines
+    $exRaw = $configuredUrls[0]
     $ex    = _GxParseUrl $exRaw
 
     # ---- resolve provider / identity -------------------------------------
@@ -2628,7 +2630,7 @@ function _GxSetup {
     $name     = _GxFirst $o.Name $(if ($ex) { $ex.Repo }) $folder
 
     _GxHeader 'setup' $type
-    $bad = _GxCheckParts $server $tokenVar $user $ns $name
+    $bad = _GxCheckParts $server $tokenVar $user $ns $name -NoToken:($o.TokenStorage -eq 'Manager')
     if ($bad) { _GxRow 'fail' $bad[0] $bad[1]; return }
 
     # Validate explicit push credentials before changing the remote or helper. Env/Manager
@@ -2642,13 +2644,20 @@ function _GxSetup {
     _GxRow 'ok' 'resolved' "$ns/$name @ $server"
 
     # ---- guard: don't silently repoint origin -----------------------------
-    if ($exRaw) {
-        $changed = (-not $ex) -or ($ex.Server -ne $server) -or ($ex.Path -ne "$ns/$name")
-        if ($changed -and -not $o.Force) {
-            _GxRow 'fail' $remote ("exists and differs: " + $exRaw + "  ->  " + $newClean)
-            _GxLine 'host or repo changed - re-run with -Force if that is intended'
-            return
-        }
+    $repoint = $exRaw -and ((-not $ex) -or ($ex.Server -ne $server) -or ($ex.Path -ne "$ns/$name"))
+    $resetRoutes = $repoint -or ($o.Force -and ($o.TypeBound -or $o.Server))
+    $replaceUrls = $repoint -or ($resetRoutes -and $configuredUrls.Count -gt 1)
+    if ($repoint -and -not $o.Force) {
+        _GxRow 'fail' $remote ("exists and differs: " + $exRaw + "  ->  " + $newClean)
+        _GxLine 'host or repo changed - re-run with -Force if that is intended'
+        return
+    }
+
+    $currentBranch = _GxCurrentBranch
+    $branch = _GxFirst $o.Branch $currentBranch $(if ($o.Push) { $script:GxConfig.Branch })
+    if ($o.Branch -and -not (_GxGit @('check-ref-format', "refs/heads/$branch")).Ok) {
+        _GxRow 'fail' 'branch' "invalid: $branch"
+        return
     }
 
     # ---- token ------------------------------------------------------------
@@ -2664,14 +2673,27 @@ function _GxSetup {
         _GxRow 'warn' 'storage' 'Url: token is written in plaintext to .git/config'
     }
 
-    if ($exRaw -eq $url) {
+    if ($exRaw -eq $url -and -not $replaceUrls) {
         _GxRow 'ok' $remote "$url  (unchanged)"
     } else {
-        $g = if ($exRaw) { _GxGit @('remote', 'set-url', $remote, $url) -Mutating }
+        $g = if ($replaceUrls) { _GxGit @('config', '--local', '--replace-all', "remote.$remote.url", $url) -Mutating }
+             elseif ($exRaw) { _GxGit @('remote', 'set-url', $remote, $url) -Mutating }
              else        { _GxGit @('remote', 'add', $remote, $url) -Mutating }
         if (-not $g.Ok) { _GxRow 'fail' $remote $g.Text; return }
         if ($exRaw) { _GxRow 'ok' $remote "$exRaw  ->  $url" } else { _GxRow 'ok' $remote "$url  (added)" }
         if ($ex -and $ex.HasToken -and $o.TokenStorage -ne 'Url') { _GxRow 'ok' 'migrated' 'embedded credentials stripped from origin URL' }
+    }
+
+    if ($exRaw -and ($resetRoutes -or -not (_GxGit @('config', '--get-all', "remote.$remote.fetch")).Ok)) {
+        $g = _GxGit @('config', '--local', '--replace-all', "remote.$remote.fetch", "+refs/heads/*:refs/remotes/$remote/*") -Mutating
+        if (-not $g.Ok) { _GxRow 'fail' 'fetch refspec' $g.Text; return }
+    }
+    if ($resetRoutes) {
+        # Destination-specific overrides from the previous repository must not redirect a push.
+        foreach ($key in 'push', 'mirror') {
+            $g = _GxGit @('config', '--local', '--unset-all', "remote.$remote.$key") -Mutating
+            if (-not $g.Ok -and $g.Code -ne 5) { _GxRow 'fail' "remote $key" $g.Text; return }
+        }
     }
 
     # ---- credential helper (host-scoped, local) ---------------------------
@@ -2691,18 +2713,49 @@ function _GxSetup {
     } elseif (-not (_GxMigratePushUrls $remote $cur.Lines)) {
         return
     }
+    if (-not $script:GxDry -and ($resetRoutes -or $o.PushUrl)) {
+        $effectiveUrls = (_GxGit @('config', '--get-all', "remote.$remote.url")).Lines
+        $effectivePushUrls = (_GxGit @('config', '--get-all', "remote.$remote.pushurl")).Lines
+        if (($resetRoutes -and ($effectiveUrls.Count -ne 1 -or $effectiveUrls[0] -cne $url)) -or
+            ($o.PushUrl -and ($effectivePushUrls.Count -ne 1 -or $effectivePushUrls[0] -cne $o.PushUrl)) -or
+            (-not $o.PushUrl -and $effectivePushUrls.Count)) {
+            _GxRow 'fail' 'remote' "another Git config scope still supplies a fetch or push URL for $remote"
+            return
+        }
+    }
 
     # ---- mirror (configured by 'gx mirror') ---------------------------------
     $mUrl = _GxRemoteUrl 'mirror'
     if ($mUrl) { _GxRow 'info' 'mirror' $mUrl } else { _GxRow 'info' 'mirror' 'not configured  (gx mirror <url>)' }
 
     # ---- push -----------------------------------------------------------------
+    $pushed = $false
     if ($o.Push) {
-        $br = _GxFirst $o.Branch (_GxCurrentBranch) $script:GxConfig.Branch
         if (-not (_GxRefExists 'HEAD')) {
             _GxRow 'warn' 'push' 'no commits yet - nothing to push (gx commit first)'
         } else {
-            [void](_GxDoPush @('-u', $remote, $br) @{ Type = $type; TokenVar = $tokenVar; Ns = $ns })
+            $ref = "refs/heads/$branch"
+            $ctx = if ($script:GxDry) { @{ Type = $type; TokenVar = $tokenVar; Ns = $ns } }
+                   else { _GxRemoteCtx $remote -Push }
+            $pushed = _GxDoPush @('-u', '--', $remote, "${ref}:$ref") $ctx
+        }
+    }
+    if ($branch -and ($branch -eq $currentBranch -or (_GxRefExists "refs/heads/$branch"))) {
+        $tracking = (_GxGit @('config', '--get', "branch.$branch.remote")).Text.Trim()
+        if ($pushed -or -not $tracking -or $o.Branch -or ($resetRoutes -and ($tracking -eq $remote -or $remote -eq 'origin'))) {
+            $merge = (_GxGit @('config', '--get', "branch.$branch.merge")).Text.Trim()
+            if (-not $pushed -and ($tracking -ne $remote -or -not $merge)) {
+                foreach ($pair in @(@('remote', $remote), @('merge', "refs/heads/$branch"))) {
+                    $g = _GxGit @('config', '--local', '--replace-all', "branch.$branch.$($pair[0])", $pair[1]) -Mutating
+                    if (-not $g.Ok) { _GxRow 'fail' 'upstream' $g.Text; return }
+                }
+                _GxRow 'ok' 'upstream' "$remote/$branch"
+            }
+            $pushRemote = _GxFirst (_GxGit @('config', '--get', "branch.$branch.pushRemote")).Text (_GxGit @('config', '--get', 'remote.pushDefault')).Text
+            if ($pushRemote -and $pushRemote -ne $remote) {
+                $g = _GxGit @('config', '--local', '--replace-all', "branch.$branch.pushRemote", $remote) -Mutating
+                if (-not $g.Ok) { _GxRow 'fail' 'push remote' $g.Text; return }
+            }
         }
     }
 }
@@ -2777,7 +2830,7 @@ function _GxClone {
     $tokenVar = _GxFirst $o.TokenVar $prov.TokenVar
     $user     = _GxFirst $o.User $env:GX_USER $script:GxConfig.User
     $ns       = _GxFirst $ns $o.Namespace $env:GX_NAMESPACE $script:GxConfig.Namespace $user
-    $bad = _GxCheckParts $server $tokenVar $user $ns $name
+    $bad = _GxCheckParts $server $tokenVar $user $ns $name -NoToken:($o.TokenStorage -eq 'Manager')
     if ($bad) { _GxRow 'fail' $bad[0] $bad[1]; return }
     _GxRow 'ok' 'resolved' "$ns/$name @ $server"
 
@@ -2839,7 +2892,7 @@ function _GxMirror {
     $prov     = $script:GxConfig.Providers[$type]
     $tokenVar = _GxFirst $o.TokenVar (_GxHelperVar $p.Server) $prov.TokenVar
     $user     = _GxFirst $o.User $env:GX_USER $script:GxConfig.User
-    $bad = _GxCheckParts $p.Server $tokenVar $user $(_GxFirst $p.Namespace 'x') $p.Repo
+    $bad = _GxCheckParts $p.Server $tokenVar $user $(_GxFirst $p.Namespace 'x') $p.Repo -NoToken:($o.TokenStorage -eq 'Manager')
     if ($bad) { _GxRow 'fail' $bad[0] ($bad[1] + '  (unknown host: pass -OriginType or -TokenVar)'); return }
     _GxRow 'ok' 'resolved' "$($p.Path) @ $($p.Server)  ($type)"
 
@@ -2957,8 +3010,10 @@ function _GxAuthInfo {
 
 function _GxRemoteCtx {
     # Provider / token var / namespace for an existing remote, used to explain failures.
-    param([string]$Remote = 'origin')
-    $p    = _GxParseUrl (_GxRemoteUrl $Remote)
+    param([string]$Remote = 'origin', [switch]$Push)
+    $url = _GxRemoteUrl $Remote
+    if ($Push) { $url = _GxFirst (_GxGit @('config', '--get-all', "remote.$Remote.pushurl")).Lines[0] $url }
+    $p    = _GxParseUrl $url
     $type = 'custom'
     if ($p) { $type = _GxInferType $p.Server 'custom' }
     $tv = $null
@@ -3536,10 +3591,17 @@ function _GxPushCore {
     }
     $br = _GxCurrentBranch
     if (-not $br) { _GxRow 'fail' 'push' 'detached HEAD - nothing to push'; return $false }
+    $tracking = (_GxGit @('config', '--get', "branch.$br.remote")).Text.Trim()
+    $remote = if ($o.RemoteBound) { _GxFirst $o.Remote 'origin' } else {
+        _GxFirst (_GxGit @('config', '--get', "branch.$br.pushRemote")).Text (_GxGit @('config', '--get', 'remote.pushDefault')).Text $tracking 'origin'
+    }
+    $fetchUrl = _GxRemoteUrl $remote
+    if (-not $fetchUrl) { _GxRow 'fail' 'push' "no '$remote' remote  (gx setup)"; return $false }
     if (-not (_GxRefExists 'HEAD')) { _GxRow 'warn' 'push' 'no commits yet - nothing to push (gx commit first)'; $script:GxOk = $false; return $false }
 
-    $ctx = _GxRemoteCtx $remote
+    $ctx = _GxRemoteCtx $remote -Push
     $up  = _GxGit @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
+    $pushUrls = (_GxGit @('config', '--get-all', "remote.$remote.pushurl")).Lines
 
     $previewRef = if ($o.RemoteBound) {
         if (_GxRefExists "refs/remotes/$remote/$br") { "refs/remotes/$remote/$br" }
@@ -3633,7 +3695,9 @@ function _GxPullCore {
         _GxRow 'fail' 'pull' 'conflicts - resolve, git add, then git rebase --continue (or git commit for a merge)'
     }
     else {
-        $ctx = _GxRemoteCtx 'origin'
+        $branch = _GxCurrentBranch
+        $remote = _GxFirst (_GxGit @('config', '--get', "branch.$branch.remote")).Text 'origin'
+        $ctx = _GxRemoteCtx $remote
         $why = _GxExplainGit $r.Text $ctx.Type $ctx.TokenVar $ctx.Ns 'fetch'
         _GxRow 'fail' 'pull' $(if ($why) { $why } else { "git exited $($r.Code)" })
     }
@@ -3661,8 +3725,14 @@ function _GxPull {
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     if (-not (_GxUpdateReady $o)) { return }
     $up = _GxGit @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
-    if (-not $up.Ok) { _GxRow 'fail' 'pull' 'no upstream for this branch (gx push sets it)'; return }
-    _GxRow 'info' 'upstream' $up.Lines[0]
+    $upstream = if ($up.Ok) { $up.Lines[0] } else {
+        $branch = _GxCurrentBranch
+        $remote = (_GxGit @('config', '--get', "branch.$branch.remote")).Text.Trim()
+        $merge = (_GxGit @('config', '--get', "branch.$branch.merge")).Text.Trim()
+        if (-not ($remote -and $merge)) { _GxRow 'fail' 'pull' 'no upstream for this branch (gx push sets it)'; return }
+        "$remote/$($merge -replace '^refs/heads/', '')"
+    }
+    _GxRow 'info' 'upstream' $upstream
     if (_GxPullCore $o) { [void](_GxAbRow) }
 }
 
@@ -3671,7 +3741,8 @@ function _GxSync {
     _GxHeader 'sync' (_GxCurrentBranch)
     if (-not (_GxInRepo)) { _GxRow 'fail' 'repo' 'not inside a git repository'; return }
     if (-not (_GxUpdateReady $o)) { return }
-    $remote = _GxFirst $o.Remote 'origin'
+    $branch = _GxCurrentBranch
+    $remote = _GxFirst $o.Remote (_GxGit @('config', '--get', "branch.$branch.remote")).Text 'origin'
     if (-not (_GxRemoteUrl $remote)) { _GxRow 'fail' 'sync' "no '$remote' remote  (gx setup)"; return }
 
     $fa = @('fetch', '--prune')
@@ -5950,7 +6021,9 @@ $script:GxDocs = @{
             @('-TokenStorage', 'Env (default: clean url + helper) | Url (plaintext, opt-in) | Manager (your credential manager)'),
             @('-PushUrl url', 'separate push url'), @('-Push', 'push -u afterwards'), @('-Force', 'allow repointing a remote to a different host or repo'))
         Examples = @('gx setup', 'gx setup -Push', 'gx setup -Remote upstream -Namespace other -Name tool', 'gx setup -TokenStorage Url')
-        Notes    = @('Migrates a remote that still has user:token@ in its URL. Fills user.name/email from the config identity when the repo has none.') }
+        Notes    = @('Repointing replaces the selected remote''s old fetch and push overrides. Pass -PushUrl to keep a separate push destination.',
+                     '-Push publishes the selected branch and sets upstream tracking. Setup -Force does not force the Git push.',
+                     'Migrates embedded tokens. Fills user.name/email from the config identity when the repo has none.') }
     init = @{ Group = 'repo'; Order = 2
         Summary  = 'git init, scaffolds, optional first commit, then setup'
         Usage    = @('gx init [-Message "first commit"] [-Push] [-Gitignore node,os] [-Readme] [-License MIT]')
