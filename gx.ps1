@@ -2142,6 +2142,7 @@ function _GxBeginPanel {
 
 function _GxEmit {
     param([AllowEmptyString()][string]$Text = '')
+    if ($script:GxQuiet) { return }
     if ($null -ne $script:GxPanelBuffer) { [void]$script:GxPanelBuffer.Add($Text); return }
     Write-Host $Text
 }
