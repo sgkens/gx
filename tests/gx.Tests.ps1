@@ -940,6 +940,20 @@ Describe 'gx' {
             Should -Invoke _GxOpenInEditor -Exactly -Times 2
             Should -Invoke _GxIssueApi -Exactly -Times 1
         }
+        It 'resolves configured editor path and defaults to zed when in PATH' {
+            Write-GxConfig @{ editor = '/usr/local/bin/zed --wait' }
+            (_GxResolveEditor) | Should -Be '/usr/local/bin/zed --wait'
+
+            Reset-GxConfig
+            $saved = @{ Gx = $env:GX_EDITOR; Vis = $env:VISUAL; Ed = $env:EDITOR }
+            try {
+                $env:GX_EDITOR = $null; $env:VISUAL = $null; $env:EDITOR = $null
+                Mock Get-Command { [pscustomobject]@{ Name = 'zed' } } -ParameterFilter { $Name -eq 'zed' }
+                (_GxResolveEditor) | Should -Be 'zed'
+            } finally {
+                $env:GX_EDITOR = $saved.Gx; $env:VISUAL = $saved.Vis; $env:EDITOR = $saved.Ed
+            }
+        }
         It 'pushes edited local Markdown front matter and body back to the provider' {
             git remote add origin https://gitlab.com/group/sub/repo.git
             @"
@@ -959,10 +973,31 @@ Updated body content
             $r = gx issue push -File gx-issue-21.md -Quiet -PassThru
             $r.Ok | Should -BeTrue
             $r.Data.issue.Issue.number | Should -Be 21
+            $r.Data.issue.Sent.title | Should -Be 'Updated title'
             Should -Invoke _GxIssueApi -Exactly -Times 1 -ParameterFilter {
                 $Method -eq 'Put' -and $Uri -eq 'https://gitlab.com/api/v4/projects/group%2Fsub%2Frepo/issues/21' -and
                 $Payload.title -eq 'Updated title' -and $Payload.labels -eq 'bug,triage' -and $Payload.description -match 'Updated body content'
             }
+        }
+        It 'returns sent payload on issue create across normal, -PassThru, -Json, and -Raw' {
+            git remote add origin https://github.com/owner/repo.git
+            Mock _GxIssueApi {
+                if ($Method -eq 'Post') {
+                    @{ number = 55; title = $Payload.title; body = $Payload.body; state = 'open'
+                       html_url = 'https://github.com/owner/repo/issues/55'; labels = @(@{ name = 'bug' }); assignees = @() }
+                } else { @{ name = 'bug' } }
+            }
+            $pt = gx issue create -Title 'Confirm payload' -Body 'Body text' -Label bug -PassThru -Quiet
+            $pt.Ok | Should -BeTrue
+            $pt.Data.issue.Sent.title | Should -Be 'Confirm payload'
+            (Row $pt 'sent').Value | Should -Match '"title":"Confirm payload"'
+
+            $rawOut = gx issue create -Title 'Raw payload' -Body 'Body text' -Label bug -Raw
+            $rawOut.Sent.title | Should -Be 'Raw payload'
+            $rawOut.Issue.number | Should -Be 55
+
+            $jsonOut = gx issue create -Title 'Json payload' -Label bug -Json | ConvertFrom-Json
+            $jsonOut.Data.issue.Sent.title | Should -Be 'Json payload'
         }
     }
 
@@ -1004,6 +1039,24 @@ Updated body content
             $created = gx mr create -Title 'feat: api mr' -Body 'PR body' -TokenVar GX_TEST_FORGE_TOKEN -Quiet -PassThru
             $created.Ok | Should -BeTrue
             $created.Data.mr.Number | Should -Be 77
+            $created.Data.mr.Sent.title | Should -Be 'feat: api mr'
+            (Row $created 'sent').Value | Should -Match '"title":"feat: api mr"'
+
+            $rawMr = gx mr create -Title 'feat: raw mr' -Body 'PR body' -TokenVar GX_TEST_FORGE_TOKEN -Raw
+            $rawMr.Sent.title | Should -Be 'feat: raw mr'
+            $rawMr.Number | Should -Be 77
+        }
+        It 'loads custom spinner types and validates spinner settings' {
+            Write-GxConfig @{ spinner = @{ enabled = $true; type = 'custom'; intervalMs = 150; types = @{ custom = @('a', 'b', 'c') } } }
+            $script:GxConfig.Spinner.Type | Should -Be 'custom'
+            $script:GxConfig.Spinner.IntervalMs | Should -Be 150
+            (_GxSpinnerOpts).Frames | Should -Be @('a', 'b', 'c')
+
+            Write-GxConfig @{ spinner = @{ intervalMs = 5; type = 'missing' } }
+            $script:GxConfig.Spinner.IntervalMs | Should -Be 100
+            $script:GxConfig.Spinner.Type | Should -Be 'line'
+            ($script:GxConfigState.Notes -join ' ') | Should -Match 'spinner\.intervalMs'
+            ($script:GxConfigState.Notes -join ' ') | Should -Match 'spinner\.type'
         }
         It 'supports interactive commit -Live prompts and refuses non-interactive sessions' {
             Set-Content live.txt 'content'
@@ -2864,6 +2917,12 @@ Complete-Line './gx.ps1 setup -TokenStorage '
             $output[0] | Should -Match '(^|,)-Mode(,|$)'
             $output[1] | Should -Match '(^|,)Switch(,|$)'
             $output[2] | Should -Match '(^|,)Env(,|$)'
+        }
+        It 'does not hang on incomplete parameters or double-dash tokens' {
+            foreach ($line in @('gx log --', 'gx commit --', 'gx commit -', 'gx -')) {
+                $ms = (Measure-Command { [void](TabExpansion2 -inputScript $line -cursorColumn $line.Length) }).TotalMilliseconds
+                $ms | Should -BeLessThan 5000 -Because "$line must complete without hanging"
+            }
         }
         It 'keeps the script and function parameter surfaces in sync' {
             $tokens = $null
