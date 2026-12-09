@@ -4,6 +4,7 @@
   "branch": "main",
   "originType": "gitlab",
   "logCount": 25,
+  "editor": "zed",
   "tokenHelperShell": "PowerShell",
   "semver": { "tagSuffix": null },
 
@@ -50,6 +51,19 @@
       "start": [0, 150, 255],
       "end": [255, 0, 150],
       "colorMode": "Auto"
+    }
+  },
+
+  "spinner": {
+    "enabled": true,
+    "type": "line",
+    "intervalMs": 100,
+    "types": {
+      "line": ["|", "/", "-", "\\"],
+      "bounce": ["[=  ]", "[ = ]", "[  =]", "[ = ]"],
+      "bar": ["[    ]", "[=   ]", "[==  ]", "[=== ]", "[====]", "[ ===]", "[  ==]", "[   =]"],
+      "dots": [".  ", ".. ", "...", " ..", "  .", "   "],
+      "pulse": ["(o)", "(O)", "(*)", "(O)"]
     }
   },
 

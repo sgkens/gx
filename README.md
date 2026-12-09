@@ -857,7 +857,7 @@ gx issue push -File gx-issue-42.md
 gx issue create -File issue-draft.md
 ```
 
-`list` displays open issue IDs, titles, and labels (skipping pull requests). `open <number>` pulls the issue Markdown file if not already present (or with `-Force`) and opens it in `$env:GX_EDITOR`, `$env:VISUAL`, `$env:EDITOR`, or `git core.editor`. `push` updates the remote issue from edited Markdown front matter and body. Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`.
+`list` displays open issue IDs, titles, and labels (skipping pull requests). `open <number>` pulls the issue Markdown file if not already present (or with `-Force`) and opens it using `"editor"` from GX config, `$env:GX_EDITOR`, `$env:VISUAL`, `$env:EDITOR`, `zed` (if on `PATH`), or `git core.editor`. `push` updates the remote issue from edited Markdown front matter and body. Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`.
 
 #### `gx mr`
 
@@ -1295,6 +1295,8 @@ Interactive GX messages use command-scoped panels. Native Git output streams bet
 Set `showBorder: false` to keep the title and content colours with no frame. The default is `true`.
 
 The nested `gradient` object accepts `enabled`, `mode`, `steps` (2–6 colours including both endpoints), `start` and `end` RGB triples, and `colorMode` (`Auto`, `TrueColor`, `Xterm256`). In `Horizontal` mode, the left and right edges match their corners. `Vertical` shades both sides from top to bottom. `PerToken` colours connected shapes, so the connected frame shares one colour. Panel content keeps its own colours. `Auto` uses truecolor when the terminal advertises it and maps the palette to xterm-256 otherwise. `NO_COLOR` disables gradient and palette escapes. `gx config` reports invalid values and shows the effective gradient settings.
+
+The `spinner` object configures ShellDock progress spinners for Git and API calls (`gx issue`, `gx mr`): `enabled` (`true`), `type` (`line`, `bounce`, `bar`, `dots`, `pulse`, or a custom key in `types`), `intervalMs` (`25`–`2000`, default `100`), and `types` (map of preset names to arrays of 1–8 printable ASCII frames). `gx issue create|push` and `gx mr create|update` also return the sent payload in normal output, `-Json`, `-PassThru`, and `-Raw`.
 
 Built-in `.gitignore` templates: `secrets os editor powershell node python dotnet hugo jekyll eleventy php rust go`
 (`gx ignore -List`). Blocks are marked `# gx:<name>` so re-applying adds nothing twice.
