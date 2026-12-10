@@ -23,13 +23,19 @@ function groupItems(group: string) {
     .map(({ text, link }) => ({ text, link }));
 }
 
+const base = process.env.GITHUB_PAGES === 'true' ? '/gx/' : '/';
+
 export default defineConfig({
-  base: process.env.GITHUB_PAGES === 'true' ? '/gx/' : '/',
+  base,
   title: 'Git Executor (GX)',
   description: 'Personal Git quality-of-life CLI for PowerShell 7.3+ with TUI panels, secrets guard, Conventional Commits, hosted issues, and release automation.',
-  head: [['link', { rel: 'icon', href: '/gx.svg' }]],
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}gx.svg` }]],
   themeConfig: {
     logo: '/gx.svg',
+    footer: {
+      message: 'Released under the MIT License.',
+      copyright: 'Copyright © 2026 Garvey K. Snow',
+    },
     search: {
       provider: 'local',
     },

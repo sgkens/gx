@@ -5993,6 +5993,53 @@ function _GxSweep {
 #endregion
 
 #region Config command
+function _GxConfigTreeRow {
+    param(
+        [string]$Label,
+        [string]$Value = '',
+        [string]$DisplayValue,
+        [switch]$Last,
+        [string]$Prefix = '  ',
+        [string]$RecordLabel
+    )
+    $mv = _GxMask $Value
+    $recLabel = if ($RecordLabel) { $RecordLabel } else { $Label }
+    if ($null -ne $script:GxRows) { [void]$script:GxRows.Add([pscustomobject]@{ Level = 'info'; Label = $recLabel.Trim(); Value = $mv }) }
+    if ($script:GxQuiet) { return }
+    $p = $script:GxConfig.Palette
+    $branch = if ($Last) { '╰─' } else { '├─' }
+    $shownValue = if ($PSBoundParameters.ContainsKey('DisplayValue')) { _GxMask $DisplayValue } else { $mv }
+    $shownValue = _GxStyleMissingValue $shownValue
+    $gutter = (_GxC $p.dim ($Prefix + $branch))
+    if ($Label -and $shownValue) {
+        _GxEmit (Clap -Strings $gutter, (_GxC $p.label $Label), $shownValue -Width 0, 14, 0 -Separator ' ')
+    } elseif ($Label) {
+        _GxEmit ($gutter + ' ' + (_GxC $p.label $Label))
+    } else {
+        _GxEmit "$gutter $shownValue"
+    }
+}
+
+function _GxConfigTreeProps {
+    param(
+        [string]$ParentLabel,
+        [string[]]$Items,
+        [switch]$LastParent
+    )
+    if (-not $Items -or -not $Items.Count) { return }
+    $p = $script:GxConfig.Palette
+    $trunk = if ($LastParent) { '   ' } else { '│  ' }
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $isLast = ($i -eq ($Items.Count - 1))
+        $branch = if ($isLast) { '╰─' } else { '├─' }
+        $item = _GxMask $Items[$i]
+        if ($null -ne $script:GxRows) { [void]$script:GxRows.Add([pscustomobject]@{ Level = 'info'; Label = $ParentLabel; Value = $item }) }
+        if (-not $script:GxQuiet) {
+            _GxEmit ('  ' + (_GxC $p.dim ($trunk + $branch)) + ' ' + (_GxStyleMissingValue $item))
+        }
+    }
+}
+
 function _GxConfigMode {
     param([hashtable]$o)
     _GxHeader 'config' $script:GxConfigPath
@@ -6003,6 +6050,28 @@ function _GxConfigMode {
         if ($script:GxDry) { _GxRow 'dry' 'config' "would write $($script:GxConfigPath)"; return }
         _GxWriteText $script:GxConfigPath ($script:GxConfigExample.Replace("`r`n", "`n") + "`n")
         _GxRow 'ok' 'config' "wrote an example to $($script:GxConfigPath) - edit it, then run gx config to check it"
+        if (-not $script:GxNonInteractive) {
+            try { _GxOpenInEditor $script:GxConfigPath }
+            catch { _GxRow 'warn' 'editor' $_.Exception.Message }
+        }
+        return
+    }
+    if ($o.Open) {
+        if (-not (Test-Path -LiteralPath $script:GxConfigPath)) {
+            _GxRow 'fail' 'config' "no config file at $($script:GxConfigPath)  (run gx config -Create first)"
+            return
+        }
+        if ($script:GxDry) {
+            $ed = _GxFirst (_GxResolveEditor) '(no editor)'
+            _GxRow 'dry' 'config' "would open $($script:GxConfigPath) in $ed"
+            return
+        }
+        try {
+            _GxOpenInEditor $script:GxConfigPath
+            _GxRow 'ok' 'config' "opened $($script:GxConfigPath)"
+        } catch {
+            _GxRow 'fail' 'editor' $_.Exception.Message
+        }
         return
     }
     if ($st.Loaded) { _GxRow 'ok' 'file' "loaded: $($script:GxConfigPath)" }
@@ -6014,42 +6083,74 @@ function _GxConfigMode {
     _GxEmit ''
     _GxEmitHelpGroup 'identity & defaults'
     $ns = _GxFirst $env:GX_NAMESPACE $c.Namespace $c.User
-    _GxRow 'info' 'origin type' ($c.OriginType + ' (default for new remotes; existing hosts are inferred)')
-    _GxRow 'info' 'user' (New-kvstring "$($c.User)   {confval:kv:namespace=$ns}   {confval:kv:branch=$($c.Branch)}   {confval:kv:logCount=$($c.LogCount)}")
+    _GxConfigTreeRow 'origin type' ($c.OriginType + ' (default for new remotes; existing inferred)')
+    _GxConfigTreeRow 'user' $c.User
+    _GxConfigTreeProps 'user' @(
+        (New-kvstring "{confval:kv:namespace=$ns}"),
+        (New-kvstring "{confval:kv:branch=$($c.Branch)}"),
+        (New-kvstring "{confval:kv:logCount=$($c.LogCount)}")
+    )
     $zedCmd = Get-Command 'zed' -ErrorAction SilentlyContinue
     $edShown = _GxFirst $env:GX_EDITOR $c.Editor $env:VISUAL $env:EDITOR $(if ($zedCmd) { 'zed (in PATH)' }) (_GxGit @('config', '--get', 'core.editor')).Text.Trim() '(none set)'
-    _GxRow 'info' 'editor' $edShown
-    if ($c.Identity) { _GxRow 'info' 'identity' "$($c.Identity.Name) <$($c.Identity.Email)>" }
-    foreach ($k in ($c.Identities.Keys | Sort-Object)) { _GxRow 'info' "identity $k" "$($c.Identities[$k].Name) <$($c.Identities[$k].Email)>" }
-    if ($c.Roots.Count) { _GxRow 'info' 'roots' ($c.Roots -join ', ') }
-    _GxRow 'info' 'trace log' $(if (_GxTraceLogPath) { "$(_GxTraceLogPath)  (used by -CommandTrace)" } else { 'none  (set "traceLog" or $env:GX_TRACE_LOG to keep a file of every -CommandTrace run)' })
+    _GxConfigTreeRow 'editor' $edShown
+    if ($c.Identity) { _GxConfigTreeRow 'identity' "$($c.Identity.Name) <$($c.Identity.Email)>" }
+    foreach ($k in ($c.Identities.Keys | Sort-Object)) { _GxConfigTreeRow "identity $k" "$($c.Identities[$k].Name) <$($c.Identities[$k].Email)>" }
+    if ($c.Roots.Count) { _GxConfigTreeRow 'roots' ($c.Roots -join ', ') }
+    _GxConfigTreeRow 'trace log' $(if (_GxTraceLogPath) { "$(_GxTraceLogPath)  (used by -CommandTrace)" } else { 'none  (set "traceLog" or $env:GX_TRACE_LOG to keep a file of every -CommandTrace run)' }) -Last
 
     _GxEmit ''
     _GxEmitHelpGroup 'providers & hosts'
-    foreach ($k in ($c.Providers.Keys | Sort-Object)) {
+    $providerKeys = @($c.Providers.Keys | Sort-Object)
+    $hasHosts = [bool]$c.Hosts.Count
+    foreach ($k in $providerKeys) {
         $srv = if ($c.Providers[$k].Server) { $c.Providers[$k].Server } else { '(pass -Server)' }
         $tvar = if ($c.Providers[$k].TokenVar) { '$env:' + $c.Providers[$k].TokenVar } else { '(pass -TokenVar)' }
-        _GxRow 'info' "provider $k" (New-kvstring "{api:kv:server=$srv}   {prop:kv:tokenVar=$tvar}")
+        _GxConfigTreeRow "provider $k" ''
+        _GxConfigTreeProps "provider $k" @(
+            (New-kvstring "{api:kv:server=$srv}"),
+            (New-kvstring "{prop:kv:tokenVar=$tvar}")
+        )
     }
-    if ($c.Hosts.Count) { _GxRow 'info' 'hosts' ((@($c.Hosts.Keys) | Sort-Object | ForEach-Object { "$_ -> $($c.Hosts[$_])" }) -join ', ') }
-    _GxRow 'info' 'token helper' $c.TokenHelperShell
+    if ($hasHosts) { _GxConfigTreeRow 'hosts' ((@($c.Hosts.Keys) | Sort-Object | ForEach-Object { "$_ -> $($c.Hosts[$_])" }) -join ', ') }
+    _GxConfigTreeRow 'token helper' $c.TokenHelperShell -Last
 
     _GxEmit ''
     _GxEmitHelpGroup 'commits, semver & guard'
-    _GxRow 'info' 'semver suffix' $(if ($null -eq $c.Semver.TagSuffix) { '(automatic)' } elseif ($c.Semver.TagSuffix -eq '') { '(stable tags only)' } else { $c.Semver.TagSuffix })
+    _GxConfigTreeRow 'semver suffix' $(if ($null -eq $c.Semver.TagSuffix) { '(automatic)' } elseif ($c.Semver.TagSuffix -eq '') { '(stable tags only)' } else { $c.Semver.TagSuffix })
     $gd = if ($c.Guard.Enabled) { 'on' } else { 'OFF' }
-    _GxRow 'info' 'guard' (New-kvstring "$gd   {confval:kv:maxFile=$($c.Guard.MaxFileMB)MB}   {prop:kv:patterns=$($c.Guard.NamePatterns.Count) name, $($c.Guard.ContentPatterns.Count) content}   {prop:kv:allowed=$(@($c.Guard.AllowPaths).Count)}")
-    _GxRow 'info' 'commit types' ($c.CommitTypes -join ', ')
-    _GxRow 'info' 'init ignore' ($c.Gitignore.Default -join ', ')
+    _GxConfigTreeRow 'guard' $gd
+    _GxConfigTreeProps 'guard' @(
+        (New-kvstring "{confval:kv:maxFile=$($c.Guard.MaxFileMB)MB}"),
+        (New-kvstring "{prop:kv:patterns=$($c.Guard.NamePatterns.Count) name, $($c.Guard.ContentPatterns.Count) content}"),
+        (New-kvstring "{prop:kv:allowed=$(@($c.Guard.AllowPaths).Count)}")
+    )
+    _GxConfigTreeRow 'commit types' ($c.CommitTypes -join ', ')
+    _GxConfigTreeRow 'init ignore' ($c.Gitignore.Default -join ', ') -Last
 
     _GxEmit ''
     _GxEmitHelpGroup 'tui, gradient & spinner'
     $t = $c.Tui; $g = $t.Gradient
     $border = if ($t.ShowBorder) { $t.BorderStyle } else { 'off' }
-    _GxRow 'info' 'tui' (New-kvstring "$(if ($t.Enabled) { 'on' } else { 'off' })   {confval:kv:border=$border}   {confval:kv:width=$($t.Width)/$($t.MaxWidth)}   {prop:kv:padding=$($t.Padding)}")
-    _GxRow 'info' 'gradient' (New-kvstring "$(if ($g.Enabled) { 'on' } else { 'off' })   {confval:kv:mode=$($g.Mode)}   {prop:kv:steps=$($g.Steps)}   {prop:kv:color=$($g.ColorMode)}   {prop:kv:start=$($g.Start -join ',')}   {prop:kv:end=$($g.End -join ',')}")
+    _GxConfigTreeRow 'tui' $(if ($t.Enabled) { 'on' } else { 'off' })
+    _GxConfigTreeProps 'tui' @(
+        (New-kvstring "{confval:kv:border=$border}"),
+        (New-kvstring "{confval:kv:width=$($t.Width)/$($t.MaxWidth)}"),
+        (New-kvstring "{prop:kv:padding=$($t.Padding)}")
+    )
+    _GxConfigTreeRow 'gradient' $(if ($g.Enabled) { 'on' } else { 'off' })
+    _GxConfigTreeProps 'gradient' @(
+        (New-kvstring "{confval:kv:mode=$($g.Mode)}"),
+        (New-kvstring "{prop:kv:steps=$($g.Steps)}"),
+        (New-kvstring "{prop:kv:color=$($g.ColorMode)}"),
+        (New-kvstring "{prop:kv:start=$($g.Start -join ',')}"),
+        (New-kvstring "{prop:kv:end=$($g.End -join ',')}")
+    )
     $sp = $c.Spinner
-    _GxRow 'info' 'spinner' (New-kvstring "$(if ($sp.Enabled) { 'on' } else { 'off' })   {confval:kv:type=$($sp.Type)}   {prop:kv:interval=$($sp.IntervalMs)ms}")
+    _GxConfigTreeRow 'spinner' $(if ($sp.Enabled) { 'on' } else { 'off' }) -Last
+    _GxConfigTreeProps 'spinner' @(
+        (New-kvstring "{confval:kv:type=$($sp.Type)}"),
+        (New-kvstring "{prop:kv:interval=$($sp.IntervalMs)ms}")
+    ) -LastParent
 
     $script:GxData['config'] = @{ Path = $script:GxConfigPath; Loaded = $st.Loaded; Error = $st.Error; Unknown = $st.Unknown; User = $c.User; Branch = $c.Branch; Hosts = $c.Hosts; Roots = $c.Roots; TokenHelperShell = $c.TokenHelperShell; OriginType = $c.OriginType; Semver = $c.Semver; MenuPalette = $c.Palette.Menu; Tui = $c.Tui; Spinner = $c.Spinner; Editor = $c.Editor }
 }
@@ -6906,10 +7007,12 @@ $script:GxDocs = @{
         Examples = @('gx ignore node os', 'gx ignore -List')
         Notes    = @('Each block is marked "# gx:<name>" so re-running adds nothing twice. Warns about tracked files that now match.') }
     config = @{ Group = 'repo'; Order = 6
-        Summary  = 'show the effective configuration, or write an example config file'
-        Usage    = @('gx config [-Reload]', 'gx config [reload]', 'gx config -Create [-Force]')
-        Options  = @(@('-Create', 'write ~/.gx.json (or $env:GX_CONFIG) with an example'), @('-Reload', 'reload the file and show the effective settings'))
-        Examples = @('gx config', 'gx config -Create', 'gx config -Reload', 'gx config reload')
+        Summary  = 'show the effective configuration, open it, or write an example config file'
+        Usage    = @('gx config [-Reload]', 'gx config [reload|open|create]', 'gx config -Open', 'gx config -Create [-Force]')
+        Options  = @(@('-Create / create', 'write ~/.gx.json (or $env:GX_CONFIG) with an example and open it in the editor'),
+                     @('-Open / open', 'open the config file in the configured default editor'),
+                     @('-Reload / reload', 'reload the file and show the effective settings'))
+        Examples = @('gx config', 'gx config -Create', 'gx config open', 'gx config -Reload', 'gx config reload')
         Notes    = @('The file overlays the defaults at the top of gx.ps1. Unknown keys and bad patterns are reported here.',
                      'The tui object configures every interactive GX panel; gradients affect border chrome, not command content.') }
     gitconfig = @{ Group = 'repo'; Order = 7
@@ -7444,7 +7547,7 @@ function gx {
     $script:GxJqPath = $(if ($Json) { _GxFindJq } else { $null })
     $words = @($Target | Where-Object { $_ })
     $first = if ($words.Count) { $words[0] } else { $null }
-    if ($Mode -eq 'Config' -and ($Reload -or $first -eq 'reload') -and -not $Help -and -not $Create) { _GxLoadConfig }
+    if ($Mode -eq 'Config' -and ($Reload -or $first -eq 'reload') -and -not $Help -and -not $Create -and $first -ne 'create') { _GxLoadConfig }
     $names = @($script:GxConfig.Providers.Values | ForEach-Object { $_.TokenVar }) + @($TokenVar)
     foreach ($n in $names) {
         if ($n) { $v = [Environment]::GetEnvironmentVariable($n); if ($v) { $script:GxSecrets += $v } }
@@ -7556,7 +7659,7 @@ function gx {
                     if ($PSBoundParameters.ContainsKey('TokenVar')) {
                         _GxRow 'fail' 'config' 'Edit providers.<provider>.tokenVar in the config file. -TokenVar applies to repository commands.'
                     } else {
-                        _GxConfigMode @{ Create = [bool]$Create; Force = [bool]$Force }
+                        _GxConfigMode @{ Create = [bool]($Create -or $first -eq 'create'); Open = [bool]($Open -or $first -eq 'open'); Force = [bool]$Force }
                     }
                 }
                 'Gitconfig' {
@@ -7611,7 +7714,7 @@ function gx {
         _GxTraceSummary
         if ($script:GxDebug) { $script:GxData['debug'] = $script:GxDebugCommands.ToArray() }
     } finally {
-        _GxFlushPanel -Wrap:$script:GxLogInPanel -PageLog:($script:GxLogInPanel -and -not $NoPager)
+        _GxFlushPanel -Wrap:($script:GxLogInPanel -or $Mode -eq 'Config') -PageLog:($script:GxLogInPanel -and -not $NoPager)
         $script:GxPanelBuffer = $null
         $script:GxQuiet = $false
         $script:GxDry = $false
