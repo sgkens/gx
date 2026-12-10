@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 
 Describe 'gx.Core' {
@@ -311,6 +311,32 @@ Describe 'gx.Core' {
             { Get-Content $path -Raw | ConvertFrom-Json -AsHashtable } | Should -Not -Throw
             (gx config -Create -PassThru -Quiet).Ok | Should -BeFalse
             (gx config -Create -Force -PassThru -Quiet).Ok | Should -BeTrue
+        }
+        It 'renders config properties in a tree without truncating them' {
+            Mock _GxUseTuiPanel { $true }
+            $output = ((& { gx config } 6>&1) | ForEach-Object { $_.MessageData.ToString() }) -join "`n"
+            $output | Should -Match '├─ user'
+            $output | Should -Match '╰─ \{ CONFVAL ≡ logCount'
+            $output | Should -Match '╰─ \{ PROP ≡ interval'
+            $output | Should -Not -Match '…'
+        }
+        It 'opens the config file with -Open / open, and after interactive -Create' {
+            $path = Join-Path $script:Sandbox 'open-test.json'; $env:GX_CONFIG = $path; _GxLoadConfig
+            Mock _GxOpenInEditor {}
+            (gx config -Open -PassThru -Quiet).Ok | Should -BeFalse
+            Should -Invoke _GxOpenInEditor -Times 0 -Exactly
+
+            $script:GxNonInteractive = $false
+            Mock _GxUseTuiPanel { $false }
+            (& { gx config create } 6>&1) | Out-Null
+            Test-Path $path | Should -BeTrue
+            Should -Invoke _GxOpenInEditor -Times 1 -Exactly -ParameterFilter { $Path -eq $path }
+
+            (gx config -Open -DryRun -PassThru -Quiet).Ok | Should -BeTrue
+            Should -Invoke _GxOpenInEditor -Times 1 -Exactly
+
+            (gx config open -PassThru -Quiet).Ok | Should -BeTrue
+            Should -Invoke _GxOpenInEditor -Times 2 -Exactly -ParameterFilter { $Path -eq $path }
         }
         It 'the shipped example file is valid and fully understood' {
             $ex = Join-Path (Split-Path $PSScriptRoot -Parent) 'gx.example.json'
