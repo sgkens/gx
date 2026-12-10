@@ -37,7 +37,7 @@ gx commit -Live -AddAll  # Guided Conventional Commit prompt (type, scope, break
 
 `-Live` refuses non-interactive sessions (`CI`, redirected output, `-Quiet`, `-Json`, `-PassThru`) rather than hanging.
 
-## Scripting Contracts (`-PassThru`, `-Json`, `-CommandTrace`)
+## Scripting Contracts (`-PassThru`, `-Raw`, `-Json`, `-CommandTrace`)
 
 Every mode (except `log`/`diff` for `-Json`) supports structured output:
 
@@ -46,13 +46,14 @@ $r = gx status -PassThru -Quiet
 $r.Ok                    # Boolean overall status
 $r.ExitCode              # 0 on success, 1 on failure
 $r.Rows                  # Structured status rows (Level, Label, Value)
-$r.Data                  # Mode-specific structured payload
+$r.Data                  # Mode-specific structured payload (e.g. Sent + Issue/MR on create/push/update)
 
+gx issue create -Title "Bug" -Raw
 gx semver -Json | ConvertFrom-Json
 gx setup -DryRun -CommandTrace -PassThru
 ```
 
-When `jq` is on `PATH`, `-Json` formats output through `jq`; otherwise it falls back to PowerShell JSON cleanly.
+When `jq` is on `PATH`, `-Json` formats output through `jq`; otherwise it falls back to PowerShell JSON cleanly. `-Raw` emits the raw mode payload directly to the pipeline (suppressing normal terminal output).
 
 ## Environment Variables
 

@@ -1,12 +1,12 @@
 ---
 title: gx check
-description: "does the token work, and does the repo exist? (git ls-remote, no API)"
+description: "does the token work, and does the repo exist? (via git ls-remote)"
 order: 10
 ---
 
 # `gx check`
 
-does the token work, and does the repo exist? (git ls-remote, no API).
+does the token work, and does the repo exist? (via git ls-remote).
 
 ## Usage
 

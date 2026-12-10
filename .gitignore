@@ -9,3 +9,7 @@ context-source/
 docs/node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
+gx-issue-*.md
+gx/
+rivet/
+issues/

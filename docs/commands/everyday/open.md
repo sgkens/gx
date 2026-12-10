@@ -35,7 +35,7 @@ gx open -Live
 
 ## Notes
 
-- URLs are built from the remote URL for GitLab, GitHub and Gitea/Forgejo; no API calls. Map self-hosted hosts under "hosts" in the config.
+- URLs are built directly from the remote URL for GitLab, GitHub and Gitea/Forgejo (while gx issue and gx mr use provider APIs). Map self-hosted hosts under "hosts" in the config.
 - Menus require a terminal and reject CI, -Quiet, -Json and -PassThru; Escape cancels. Tab cycles the display mode; type to filter.
 
 ::: tip Terminal help

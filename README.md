@@ -91,7 +91,7 @@
   ▄▀▀▀█ ▀▄ ▄▀     Git Executor (GX) v0.2.0 prerelease
   █   █  ▄▀▄  ▄▄  personal git QOL
    ▀▀▀█ ▀   ▀ ▀▀  Git workflows and issues | PowerShell 7.3+
-   ▀▀▀            config: /home/sgkens/.gx.json  (none)
+   ▀▀▀            config: /home/sgkens/.gx.json
 
  usage   gx [mode] [words...] [options]     gx <mode> -Help  |  gx help <mode>
          quote a message that contains  # ; | & > < $  or a word starting with -   (PowerShell would eat it)
@@ -99,34 +99,40 @@
  ░░░▌ Everyday ░
    status   branch, ahead/behind, changes, stash, in-progress state, remotes and auth
              ☾ -Detail ☽
+   add      stage files without making a commit
+             ☾ -Add -All -AddAll -Tracked ☽
    commit   git commit -m with a conventional prefix, a staged summary and a secrets guard
-             ☾ -Type -Scope -Body -Add -AddAll -Tracked -Amend -Push -Force -NoVerify -Signoff -NoGuard ☽
+             ☾ -Type -Scope -Body -Add -AddAll -Tracked -Amend -Push -Force -NoVerify -Signoff -Live -IT -NoGuard ☽
    push     push with a commit preview; sets the upstream on a new branch
-             ☾ -Mr -CiSkip -Open -Tags -Force -Remote ☽
+             ☾ -Mr -CiSkip -Open -Tags -TagsOnly -Force -Remote ☽
    pull     fast-forward only by default; says what to do when the branches diverged
              ☾ -Rebase -Merge -Autostash ☽
    sync     fetch --prune, fast-forward if that is safe, report where you stand
              ☾ -All -Push -Rebase -Merge ☽
-   branch   list branches with tracking state; clean up merged or gone ones
-             ☾ -All -Clean -Delete -Force ☽
    switch   pick or switch branches, tracking a remote branch or creating a new one
-             ☾ -Create -Base ☽
+             ☾ -Create -Base -Live -IT ☽
+   branch   list branches with tracking state; clean up merged or gone ones
+             ☾ -All -Clean -Delete -Force -Live -IT ☽
    rebase   replay the current branch safely onto a base, with guided conflict recovery
              ☾ -Autostash -Interactive -UpdateRefs -Continue -Skip -Abort ☽
    stage    stage selected changes, tracked changes, everything, or intent-to-add paths
              ☾ -All -Tracked -Patch -Intent ☽
    unstage  remove paths or selected hunks from the index while preserving worktree content
              ☾ -Patch ☽
+   tag      list tags and unreleased commits, create annotated tags, bump semver
+             ☾ -Bump -Annotation -Message -Lightweight -Base -Push -SyncManifest -Force -Count ☽
    undo     soft-undo the last commit(s): changes stay staged
              ☾ -Count -Force ☽
-   tag      list tags and unreleased commits, create annotated tags, bump semver
-             ☾ -Bump -Annotation -Message -Lightweight -Base -Push -Force -Count ☽
    log      graph log in the same palette; Compact or Full metadata
-             ☾ -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager ☽
+             ☾ -Detail -All -Branch -Count -Author -Me -Grep -Since -Until -Merges -NoMerges -Stat -NoPager -Live -IT ☽
    diff     working tree, staged, branch-vs-main or ref-vs-ref, with moved-line colouring
-             ☾ -Staged -Main -Base -To -Stat -NameOnly -Word -NoPager ☽
+             ☾ -Staged -Main -Base -To -Stat -NameOnly -Word -NoPager -Live -IT ☽
    open     open the repo, merge requests, issues, pipelines, a branch, a file... in the browser
-             ☾ -Print -Remote -OriginType ☽
+             ☾ -Print -Remote -OriginType -Live -IT ☽
+   issue    list, open, create, pull, or push hosted issues
+             ☾ -Remote -OriginType -TokenVar -Title -Body -Label -Assigned -Priority -Count -File -Force -DryRun ☽
+   mr       list, create, or update hosted merge/pull requests
+             ☾ -Remote -OriginType -Base -Title -Body -TokenVar -DryRun ☽
 
  ░░░▌ Repo Setup ░
    setup    origin (or another remote), push url and the env-reading credential helper
@@ -138,30 +144,37 @@
    mirror   add or refresh a separate "mirror" remote and optionally push to it
              ☾ -Push -All -MirrorRefs ☽
    ignore   .gitignore templates, added idempotently
-             ☾ -List ☽
+             ☾ -List -Live -IT ☽
    config   show the effective configuration, or write an example config file
-             ☾ -Create ☽
+             ☾ -Create -Reload ☽
+   gitconfig read, change, or export scoped Git settings
+             ☾ -Scope -Key -Value -File -IncludeSensitive -Force -DryRun ☽
+   changelog generate or prepend Conventional Commit release notes
+             ☾ -Base -To -Name -File ☽
 
  ░░░▌ Diagnose ░
-   check    does the token work, and does the repo exist? (git ls-remote, no API)
+   check    does the token work, and does the repo exist? (via git ls-remote)
              ☾ -Remote ☽
    doctor   versions, identity, credential helpers, token variables and a real credential test
              ☾ -Fix -Force ☽
    sweep    one table for many repos; finds and migrates plaintext tokens
              ☾ -Depth -Detail -Fix -TokenVar -Force ☽
    semver   next SemVer calculated from Conventional Commits in Git history
-             ☾ -MinorTypes -PatchTypes ☽
+             ☾ -TagSuffix -Base -MinorTypes -PatchTypes ☽
 
  ░░░▌ Everywhere ░
    -DryRun    print the git commands that would change something instead of running them
    -Force     override a safety stop (the specific meaning is listed per mode)
    -Quiet     no output (the exit code and -PassThru still work)
    -CommandTrace show every git command the action runs, with exit code and timing (also in -PassThru Data.trace)
+   -Debug     print masked commands before execution; retain them in Data.debug (PowerShell common parameter)
+   -Live / -IT selection menus for switch, branch, log, diff, ignore and open; interactive terminal only
    -PassThru  also return a result object: Mode, Ok, ExitCode, Rows, Data
    -Json      print JSON, formatted through jq when available (implies -Quiet; not for log/diff)
    -Help      this screen, or gx <mode> -Help for one mode
 
- env   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR
+ env   GITLAB_API_KEY  GITHUB_API_KEY  GITEA_API_KEY  FORGEJO_API_KEY
+       GX_USER  GX_NAMESPACE  GX_CONFIG  GX_TRACE_LOG  NO_COLOR
  exit  0 = ok, 1 = anything failed or was refused (also in $LASTEXITCODE)
 ```
 
@@ -671,7 +684,7 @@ gx open ci -Print
 gx open src/app.ps1
 ```
 
-> URLs are built from the remote URL for GitLab, GitHub and Gitea/Forgejo; no API calls. Map self-hosted hosts under "hosts" in the config.
+> URLs are built directly from the remote URL for GitLab, GitHub and Gitea/Forgejo (while `gx issue` and `gx mr` use provider APIs). Map self-hosted hosts under "hosts" in the config.
 
 ### repo setup
 
@@ -844,7 +857,7 @@ gx issue push -File gx-issue-42.md
 gx issue create -File issue-draft.md
 ```
 
-`list` displays open issue IDs, titles, and labels (skipping pull requests). `open <number>` pulls the issue Markdown file if not already present (or with `-Force`) and opens it in `$env:GX_EDITOR`, `$env:VISUAL`, `$env:EDITOR`, or `git core.editor`. `push` updates the remote issue from edited Markdown front matter and body. Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`.
+`list` displays open issue IDs, titles, and labels (skipping pull requests). `open <number>` pulls the issue Markdown file if not already present (or with `-Force`) and opens it using `"editor"` from GX config, `$env:GX_EDITOR`, `$env:VISUAL`, `$env:EDITOR`, `zed` (if on `PATH`), or `git core.editor`. `push` updates the remote issue from edited Markdown front matter and body. Priority is a label such as `priority:medium`. On GitHub, Gitea, and Forgejo, create the labels on the forge before using them here. `pull` saves `gx-issue-42.md` in the current folder unless you pass `-File`. It protects existing files unless you pass `-Force`.
 
 #### `gx mr`
 
@@ -870,7 +883,7 @@ gx changelog -File CHANGELOG.md -Name v0.2.0
 
 #### `gx check`
 
-Does the token work, and does the repo exist? (git ls-remote, no API).
+Does the token work, and does the repo exist? (via `git ls-remote`).
 
 ```powershell
 gx check [-Remote r]
@@ -1282,6 +1295,8 @@ Interactive GX messages use command-scoped panels. Native Git output streams bet
 Set `showBorder: false` to keep the title and content colours with no frame. The default is `true`.
 
 The nested `gradient` object accepts `enabled`, `mode`, `steps` (2–6 colours including both endpoints), `start` and `end` RGB triples, and `colorMode` (`Auto`, `TrueColor`, `Xterm256`). In `Horizontal` mode, the left and right edges match their corners. `Vertical` shades both sides from top to bottom. `PerToken` colours connected shapes, so the connected frame shares one colour. Panel content keeps its own colours. `Auto` uses truecolor when the terminal advertises it and maps the palette to xterm-256 otherwise. `NO_COLOR` disables gradient and palette escapes. `gx config` reports invalid values and shows the effective gradient settings.
+
+The `spinner` object configures ShellDock progress spinners for Git and API calls (`gx issue`, `gx mr`): `enabled` (`true`), `type` (`line`, `bounce`, `bar`, `dots`, `pulse`, or a custom key in `types`), `intervalMs` (`25`–`2000`, default `100`), and `types` (map of preset names to arrays of 1–8 printable ASCII frames). `gx issue create|push` and `gx mr create|update` also return the sent payload in normal output, `-Json`, `-PassThru`, and `-Raw`.
 
 Built-in `.gitignore` templates: `secrets os editor powershell node python dotnet hugo jekyll eleventy php rust go`
 (`gx ignore -List`). Blocks are marked `# gx:<name>` so re-applying adds nothing twice.

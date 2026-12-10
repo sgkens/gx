@@ -24,6 +24,7 @@ function groupItems(group: string) {
 }
 
 export default defineConfig({
+  base: process.env.GITHUB_PAGES === 'true' ? '/gx/' : '/',
   title: 'Git Executor (GX)',
   description: 'Personal Git quality-of-life CLI for PowerShell 7.3+ with TUI panels, secrets guard, Conventional Commits, hosted issues, and release automation.',
   head: [['link', { rel: 'icon', href: '/gx.svg' }]],

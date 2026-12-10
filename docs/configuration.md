@@ -20,6 +20,7 @@ GX reads `~/.gx.json` (or `$env:GX_CONFIG`) and merges it over built-in defaults
 | `tokenHelperShell` | `"PowerShell"` | Credential helper shell (`PowerShell` or `Sh`). Re-run `gx setup` to refresh existing helpers |
 | `roots` | `[]` | Default root folders scanned by `gx sweep` |
 | `traceLog` | `null` | File path where `-CommandTrace` appends entries (also `$env:GX_TRACE_LOG`) |
+| `editor` | `null` | Editor executable/command for `gx issue open` (defaults to `zed` if in `PATH`, else `core.editor` / `code` / `nano` / `vi`) |
 
 ---
 
@@ -194,6 +195,19 @@ When output is redirected, or `-Quiet`, `-Json`, or `-PassThru` is passed, TUI b
 
 ---
 
+## Spinners (`spinner`)
+
+ShellDock spinners run during long-running Git operations (`add`, `commit`, `clone`, `fetch`, `pull`, `push`) and API requests (`gx issue`, `gx mr`):
+
+| Key | Default | Allowed / Range |
+| --- | --- | --- |
+| `enabled` | `true` | `true` \| `false` |
+| `type` | `"line"` | `"line"` \| `"bounce"` \| `"bar"` \| `"dots"` \| `"pulse"` \| custom key in `types` |
+| `intervalMs` | `100` | `25`–`2000` |
+| `types` | built-in presets | Object mapping preset names to non-empty arrays of 1–8 printable ASCII frames |
+
+---
+
 ## Complete `gx.example.json` Layout
 
 ```json
@@ -204,6 +218,7 @@ When output is redirected, or `-Quiet`, `-Json`, or `-PassThru` is passed, TUI b
   "originType": "gitlab",
   "tokenHelperShell": "PowerShell",
   "logCount": 25,
+  "editor": "zed",
   "semver": { "tagSuffix": null },
   "roots": ["~/src"],
   "providers": {
@@ -224,6 +239,15 @@ When output is redirected, or `-Quiet`, `-Json`, or `-PassThru` is passed, TUI b
     "maxWidth": 120,
     "titleAlign": "Left",
     "gradient": { "enabled": true, "mode": "Horizontal", "steps": 4, "start": [0, 150, 255], "end": [255, 0, 150], "colorMode": "Auto" }
+  },
+  "spinner": {
+    "enabled": true,
+    "type": "line",
+    "intervalMs": 100,
+    "types": {
+      "line": ["|", "/", "-", "\\"],
+      "custom": ["[>  ]", "[ > ]", "[  >]"]
+    }
   }
 }
 ```
