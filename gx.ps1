@@ -7613,6 +7613,10 @@ function gx {
     } finally {
         _GxFlushPanel -Wrap:$script:GxLogInPanel -PageLog:($script:GxLogInPanel -and -not $NoPager)
         $script:GxPanelBuffer = $null
+        $script:GxQuiet = $false
+        $script:GxDry = $false
+        $script:GxPassThru = $false
+        $script:GxNonInteractive = $false
         $script:GxTrace = $false           # never leave tracing on: tab completion runs git through the same wrapper
         $script:GxDebug = $false
         $script:GxInvocationActive = $false
